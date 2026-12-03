@@ -4,12 +4,16 @@ Le MJ ajoute des fichiers Universal VTT (export « Universal VTT » de Dungeon A
 portes et lumières. Il en prépare autant qu'il veut et en montre une aux joueurs (`active`) ; la première ajoutée l'est
 d'office. Une carte qui n'est pas montrée n'existe pas pour un joueur (404). Le MJ ouvre et ferme les portes.
 
-Pions : chaque carte garde les siens (`MapToken`). Le MJ pose et déplace tout le monde, sur toute carte ; un membre,
-les PJ, sur la carte montrée. Vision de groupe : un joueur ne reçoit que les pions qu'au moins un PJ voit
-(`map_tokens`), calculé ici, côté serveur.
+Étages : le MJ pose une carte sur une autre (`base_id`, à `elevation` cases au-dessus). Montrer la base montre ses
+étages. Volumes : le MJ dessine des blocs (estrade, pilier) qui bloquent la vue comme des murs.
 
-Temps réel : `room.maps` quand la liste change (ajout, suppression, carte montrée) ; `room.map` (`id`) quand une
-porte change ; `room.tokens` (`map_id`, pions filtrés par destinataire) quand un pion bouge ; `room.ping` (`map_id`,
+Pions : chaque carte garde les siens (`MapToken`). Le MJ pose et déplace tout le monde, sur toute carte ; un membre,
+les PJ, sur la carte montrée et ses étages. Dans un bâtiment, un pion n'est que sur un étage : le poser sur un étage
+le retire des autres. Vision de groupe : un joueur ne reçoit que les pions qu'au moins un PJ voit (`map_tokens`),
+calculé ici, côté serveur, étage par étage.
+
+Temps réel : `room.maps` quand la liste change (ajout, suppression, carte montrée, étages) ; `room.map` (`id`) quand
+une porte ou un volume change ; `room.tokens` (`map_id`, pions filtrés par destinataire) quand un pion bouge ; `room.ping` (`map_id`,
 `x`, `y`, `user_id`) quand quelqu'un montre un endroit de la carte.
 """
 
@@ -22,12 +26,13 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user, room_or_404
-from app.api.instances import _instance_or_404, active_map, map_tokens, push_tokens
+from app.api.instances import _instance_or_404, active_map, map_tokens, push_tokens, shown_maps
 from app.db import get_session
 from app.models import MapToken, Room, RoomMap, User
 from app.realtime.manager import manager, room_channel
 from app.schemas import (
     DoorRead, DoorUpdate, LightRead, MapPing, MapRead, MapSummary, MapUpdate, TokenMove, TokenRead, UvttFile, UvttPoint,
+    Volume, VolumesUpdate,
 )
 
 router = APIRouter(prefix="/rooms", tags=["cartes"])
@@ -55,19 +60,26 @@ def _image_type(data: bytes) -> str | None:
 
 
 def _read(m: RoomMap, gm_view: bool) -> MapRead:
-    return MapRead(id=m.id, name=m.name, active=m.active, width=m.width, height=m.height,
-                   pixels_per_grid=m.pixels_per_grid, walls=m.walls,
+    return MapRead(id=m.id, name=m.name, active=m.active, base_id=m.base_id, elevation=m.elevation,
+                   width=m.width, height=m.height, pixels_per_grid=m.pixels_per_grid, walls=m.walls,
                    doors=[DoorRead(id=n, a=d["a"], b=d["b"], closed=d["closed"]) for n, d in enumerate(m.doors)],
                    lights=[LightRead(**light) for light in m.lights or []],
+                   volumes=[Volume(**v) for v in m.volumes or []],
                    tokens=map_tokens(m, gm_view))
 
 
 def _map_or_404(room: Room, map_id: int, user: User) -> RoomMap:
-    """Une carte de la room ; pour un joueur, seulement celle qu'on lui montre."""
+    """Une carte de la room ; pour un joueur, seulement la carte montrée et ses étages."""
     m = next((m for m in room.maps if m.id == map_id), None)
-    if m is None or (room.gm_id != user.id and not m.active):
+    if m is None or (room.gm_id != user.id and m not in shown_maps(room)):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Carte introuvable")
     return m
+
+
+def _building(room: Room, m: RoomMap) -> list[RoomMap]:
+    """La carte, sa base et tous les étages de cette base."""
+    base_id = m.base_id or m.id
+    return [x for x in room.maps if x.id == base_id or x.base_id == base_id]
 
 
 def _notify_maps(background: BackgroundTasks, room_id: int) -> None:
@@ -77,9 +89,9 @@ def _notify_maps(background: BackgroundTasks, room_id: int) -> None:
 @router.get("/{room_id}/maps", response_model=list[MapSummary], summary="Cartes de la room")
 def list_maps(room_id: int, user: User = Depends(current_user),
               session: Session = Depends(get_session)) -> list[MapSummary]:
-    """Toutes pour le MJ ; pour un joueur, celle qu'on lui montre (ou aucune)."""
+    """Toutes pour le MJ ; pour un joueur, celle qu'on lui montre et ses étages (ou aucune)."""
     room = room_or_404(session, room_id, user)
-    return [MapSummary.model_validate(m) for m in room.maps if room.gm_id == user.id or m.active]
+    return [MapSummary.model_validate(m) for m in (room.maps if room.gm_id == user.id else shown_maps(room))]
 
 
 @router.post("/{room_id}/maps", response_model=MapRead, status_code=status.HTTP_201_CREATED,
@@ -133,13 +145,32 @@ def get_map(room_id: int, map_id: int, user: User = Depends(current_user),
 
 
 @router.patch("/{room_id}/maps/{map_id}", response_model=list[MapSummary],
-              summary="Montrer une carte aux joueurs, ou ne plus leur en montrer (MJ)")
+              summary="Montrer une carte aux joueurs, en faire un étage, régler sa hauteur (MJ)")
 def update_map(room_id: int, map_id: int, payload: MapUpdate, background: BackgroundTasks,
                user: User = Depends(current_user), session: Session = Depends(get_session)) -> list[MapSummary]:
+    """Un seul niveau d'étages : on pose une carte sur une carte seule, et une carte qui a des étages n'en devient pas
+    un. Si la carte montrée devient un étage, sa nouvelle base est montrée à sa place."""
     room = room_or_404(session, room_id, user, gm_only=True)
     target = _map_or_404(room, map_id, user)
-    for m in room.maps:
-        m.active = payload.active and m is target
+    if "base_id" in payload.model_fields_set:
+        base = next((m for m in room.maps if m.id == payload.base_id), None)
+        if payload.base_id is not None and (base is None or base is target or base.base_id is not None):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                "Un étage se pose sur une autre carte de la room, qui n'est pas elle-même un étage")
+        if base is not None and any(m.base_id == target.id for m in room.maps):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                "Cette carte a des étages : elle ne peut pas en devenir un")
+        if base is not None and target.active:
+            for m in room.maps:
+                m.active = m is base
+        target.base_id = base.id if base is not None else None
+    if payload.elevation is not None:
+        target.elevation = payload.elevation
+    if payload.active is not None:
+        # Montrer un étage, c'est montrer son bâtiment : la base porte `active`.
+        shown = next(m for m in room.maps if m.id == (target.base_id or target.id))
+        for m in room.maps:
+            m.active = payload.active and m is shown
     session.commit()
     _notify_maps(background, room_id)
     return [MapSummary.model_validate(m) for m in room.maps]
@@ -148,11 +179,30 @@ def update_map(room_id: int, map_id: int, payload: MapUpdate, background: Backgr
 @router.delete("/{room_id}/maps/{map_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Supprimer une carte (MJ)")
 def delete_map(room_id: int, map_id: int, background: BackgroundTasks,
                user: User = Depends(current_user), session: Session = Depends(get_session)) -> None:
-    """Ses pions partent avec elle. Si c'était la carte montrée, les joueurs n'en ont plus."""
+    """Ses pions partent avec elle ; ses étages restent, en cartes seules. Si c'était la carte montrée, les joueurs
+    n'en ont plus."""
     room = room_or_404(session, room_id, user, gm_only=True)
-    room.maps.remove(_map_or_404(room, map_id, user))
+    target = _map_or_404(room, map_id, user)
+    for m in room.maps:
+        if m.base_id == target.id:
+            m.base_id = None
+    room.maps.remove(target)
     session.commit()
     _notify_maps(background, room_id)
+
+
+@router.put("/{room_id}/maps/{map_id}/volumes", response_model=MapRead, summary="Volumes dessinés sur la carte (MJ)")
+def set_volumes(room_id: int, map_id: int, payload: VolumesUpdate, background: BackgroundTasks,
+                user: User = Depends(current_user), session: Session = Depends(get_session)) -> MapRead:
+    """Remplace tous les volumes de la carte. Ils bloquent la vue : les joueurs relisent la carte et ses pions."""
+    room = room_or_404(session, room_id, user, gm_only=True)
+    m = _map_or_404(room, map_id, user)
+    if any(v.x < 0 or v.y < 0 or v.x + v.w > m.width or v.y + v.h > m.height for v in payload.volumes):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Volume hors de la carte")
+    m.volumes = [v.model_dump() for v in payload.volumes]
+    session.commit()
+    background.add_task(manager.broadcast, room_channel(room_id), {"type": "room.map", "id": m.id})
+    return _read(m, gm_view=True)
 
 
 @router.get("/{room_id}/maps/{map_id}/image", summary="Image d'une carte", response_class=Response,
@@ -183,22 +233,31 @@ def set_door(room_id: int, map_id: int, door_id: int, payload: DoorUpdate, backg
             summary="Poser, déplacer ou retirer un pion d'une carte")
 def move_token(room_id: int, map_id: int, instance_id: int, payload: TokenMove, background: BackgroundTasks,
                user: User = Depends(current_user), session: Session = Depends(get_session)) -> list[TokenRead]:
-    """Le MJ déplace tout pion ; un membre, ceux des PJ. Renvoie les pions de la carte tels que les voit l'appelant."""
+    """Le MJ déplace tout pion ; un membre, ceux des PJ. Poser un pion sur un étage le retire des autres étages du
+    bâtiment (il change d'étage). Renvoie les pions de la carte tels que les voit l'appelant."""
     instance = _instance_or_404(session, room_id, instance_id, user)
     room = instance.link.room
     m = _map_or_404(room, map_id, user)
     if payload.x is not None and not (0 <= payload.x <= m.width and 0 <= payload.y <= m.height):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Pion hors de la carte")
     token = next((t for t in m.tokens if t.instance_id == instance_id), None)
+    left: list[RoomMap] = []
     if payload.x is None:
         if token is not None:
             m.tokens.remove(token)
-    elif token is None:
-        m.tokens.append(MapToken(instance=instance, x=payload.x, y=payload.y))
     else:
-        token.x, token.y = payload.x, payload.y
+        for other in _building(room, m):
+            stale = next((t for t in other.tokens if t.instance_id == instance_id), None)
+            if other is not m and stale is not None:
+                other.tokens.remove(stale)
+                left.append(other)
+        if token is None:
+            m.tokens.append(MapToken(instance=instance, x=payload.x, y=payload.y))
+        else:
+            token.x, token.y = payload.x, payload.y
     session.commit()
-    push_tokens(background, m, room.gm_id)
+    for changed in [m, *left]:
+        push_tokens(background, changed, room)
     return map_tokens(m, gm_view=room.gm_id == user.id)
 
 
@@ -213,6 +272,6 @@ def ping(room_id: int, map_id: int, payload: MapPing, background: BackgroundTask
     if not (0 <= payload.x <= m.width and 0 <= payload.y <= m.height):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Endroit hors de la carte")
     event = {"type": "room.ping", "map_id": m.id, "x": payload.x, "y": payload.y, "user_id": user.id}
-    gm_id, shown = room.gm_id, m.active
+    gm_id, shown = room.gm_id, m in shown_maps(room)
     background.add_task(manager.broadcast_each, room_channel(room_id),
                         lambda uid: event if uid == gm_id or shown else None)

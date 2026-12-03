@@ -81,6 +81,10 @@ class Character(Base):
     creation: Mapped[dict | None] = mapped_column(JSON)
     # Monstres : caractéristiques et armure naturelle (schemas.Monster).
     monster: Mapped[dict | None] = mapped_column(JSON)
+    # Pion 3D (fichier .glb) téléversé par le propriétaire ; chargé seulement quand on le sert. `token_model_at` :
+    # date du dernier envoi (null : pas de modèle), qui sert aussi de version dans l'URL (cache).
+    token_model: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    token_model_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
     # Rooms où le personnage est proposé ou accepté : supprimé avec lui.
@@ -113,7 +117,10 @@ class Room(Base):
 class RoomMap(Base):
     """Carte d'une room, importée d'un fichier Universal VTT (Dungeon Alchemist, Dungeondraft...). Coordonnées en
     cases, origine en haut à gauche de l'image. Le MJ en prépare plusieurs ; une seule, `active`, est montrée aux
-    joueurs. Chaque carte garde ses pions (`MapToken`)."""
+    joueurs, avec ses étages. Chaque carte garde ses pions (`MapToken`).
+
+    Étages : une carte posée sur une autre (`base_id`, un seul niveau : une base n'est l'étage de personne) à
+    `elevation` cases au-dessus d'elle. La base et ses étages forment un bâtiment, montré ou caché d'un bloc."""
 
     __tablename__ = "room_maps"
 
@@ -133,6 +140,11 @@ class RoomMap(Base):
     doors: Mapped[list] = mapped_column(JSON, default=list)
     # Lumières : [{"x", "y", "range", "intensity", "color": "#rrggbb"}].
     lights: Mapped[list] = mapped_column(JSON, default=list)
+    # Volumes dessinés par le MJ (estrade, pilier, caisse) : [{"x", "y", "w", "h", "height"}] en cases. Ils bloquent
+    # la vue comme des murs.
+    volumes: Mapped[list] = mapped_column(JSON, default=list)
+    base_id: Mapped[int | None] = mapped_column(ForeignKey("room_maps.id", ondelete="SET NULL"), index=True)
+    elevation: Mapped[float] = mapped_column(Float, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     tokens: Mapped[list["MapToken"]] = relationship(back_populates="map", cascade="all, delete-orphan",

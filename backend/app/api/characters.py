@@ -1,9 +1,12 @@
+import json
 import re
+import struct
 import unicodedata
 from datetime import UTC, datetime
+from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, Response, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -182,10 +185,84 @@ def update_character(
     session.commit()
     background.add_task(notify_character, "character.updated", character.id, character.owner_id)
     # Personnage en jeu : les rooms voient tout de suite la fiche à jour (ressources des dieux, « fiche modifiée »).
+    _push_rooms(background, character)
+    return character
+
+
+TOKEN_MODEL_MAX = 8 * 1024 * 1024
+_GLB_JSON_CHUNK = 0x4E4F534A
+# Le navigateur ne lit ces extensions qu'avec un décodeur en plus (Draco, meshopt, KTX2), qu'on ne charge pas.
+_GLB_UNSUPPORTED = {"KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_texture_basisu"}
+
+
+def glb_error(data: bytes) -> str | None:
+    """Pourquoi ce fichier n'est pas un pion 3D acceptable (None : il l'est). Un .glb (glTF 2 binaire) autonome :
+    une donnée ou texture en fichier externe ferait charger au navigateur des joueurs une adresse choisie par
+    l'auteur du modèle."""
+    if len(data) < 20 or data[:4] != b"glTF":
+        return "Le pion doit être un modèle .glb (glTF binaire)"
+    version, length = struct.unpack_from("<II", data, 4)
+    chunk_length, chunk_type = struct.unpack_from("<II", data, 12)
+    if version != 2 or length != len(data) or chunk_type != _GLB_JSON_CHUNK or 20 + chunk_length > len(data):
+        return "Fichier .glb abîmé, ou d'une autre version que glTF 2"
+    try:
+        doc = json.loads(data[20:20 + chunk_length])
+    except ValueError:
+        return "Fichier .glb abîmé"
+    if not isinstance(doc, dict):
+        return "Fichier .glb abîmé"
+    uris = [item.get("uri") for key in ("buffers", "images") for item in doc.get(key) or [] if isinstance(item, dict)]
+    if any(isinstance(uri, str) and not uri.startswith("data:") for uri in uris):
+        return "Le modèle doit tout contenir (textures comprises) : exporte-le en .glb, pas en .gltf avec des fichiers"
+    if _GLB_UNSUPPORTED & set(doc.get("extensionsRequired") or []):
+        return "Modèle compressé (Draco, meshopt ou KTX2) : exporte-le sans compression"
+    return None
+
+
+def _push_rooms(background: BackgroundTasks, character: Character) -> None:
+    """Personnage en jeu : les rooms voient tout de suite le changement."""
     for link in character.room_links:
         for instance in link.instances:
             push_instance(background, instance)
+
+
+@router.put("/{character_id}/token-model", response_model=CharacterRead, summary="Téléverser le pion 3D (.glb)")
+def set_token_model(character_id: int, data: Annotated[bytes, Body(media_type="model/gltf-binary")],
+                    background: BackgroundTasks, user: User = Depends(current_user),
+                    session: Session = Depends(get_session)) -> Character:
+    """Le fichier .glb brut dans le corps de la requête, 8 Mo au plus. Remplace le précédent. Le propriétaire seulement."""
+    character = _get_or_404(session, character_id, user, edit=True)
+    if len(data) > TOKEN_MODEL_MAX:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Modèle trop lourd : 8 Mo au plus")
+    if (error := glb_error(data)) is not None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, error)
+    character.token_model, character.token_model_at = data, datetime.now(UTC)
+    session.commit()
+    _push_rooms(background, character)
     return character
+
+
+@router.delete("/{character_id}/token-model", response_model=CharacterRead, summary="Retirer le pion 3D")
+def delete_token_model(character_id: int, background: BackgroundTasks, user: User = Depends(current_user),
+                       session: Session = Depends(get_session)) -> Character:
+    character = _get_or_404(session, character_id, user, edit=True)
+    character.token_model, character.token_model_at = None, None
+    session.commit()
+    _push_rooms(background, character)
+    return character
+
+
+@router.get("/{character_id}/token-model", summary="Pion 3D (.glb)", response_class=Response,
+            responses={200: {"content": {"model/gltf-binary": {}}}})
+def token_model(character_id: int, user: User = Depends(current_user),
+                session: Session = Depends(get_session)) -> Response:
+    """Mêmes droits que la fiche. L'URL porte la date d'envoi (`?v=`) : un nouveau modèle change d'adresse, le cache
+    du navigateur peut garder l'ancien sans revalider."""
+    character = _get_or_404(session, character_id, user)
+    if character.token_model is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Pas de pion 3D")
+    return Response(character.token_model, media_type="model/gltf-binary",
+                    headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
 
 @router.put("/{character_id}/owner", response_model=CharacterRead, summary="Changer le propriétaire (admin)")

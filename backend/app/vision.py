@@ -10,8 +10,11 @@ Segment = tuple[float, float, float, float]
 TOKEN_REACH = 0.25
 
 
-def blocking_segments(walls: list, doors: list) -> list[Segment]:
-    return [tuple(w) for w in walls] + [(*d["a"], *d["b"]) for d in doors if d["closed"]]
+def blocking_segments(walls: list, doors: list, volumes: list = ()) -> list[Segment]:
+    """Murs, portes fermées et les quatre côtés de chaque volume dessiné par le MJ."""
+    edges = [s for v in volumes for x, y, x2, y2 in [(v["x"], v["y"], v["x"] + v["w"], v["y"] + v["h"])]
+             for s in ((x, y, x2, y), (x2, y, x2, y2), (x2, y2, x, y2), (x, y2, x, y))]
+    return [tuple(w) for w in walls] + [(*d["a"], *d["b"]) for d in doors if d["closed"]] + edges
 
 
 def _cross(ox: float, oy: float, ax: float, ay: float, bx: float, by: float) -> float:

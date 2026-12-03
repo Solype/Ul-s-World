@@ -182,3 +182,59 @@ def test_line_of_sight_does_not_slip_through_wall_corners():
     assert not blocked(0.5, 0.5, 0.5, 0.9, corner)
     # Longer un mur ne bloque pas.
     assert not blocked(0, 1, 0.5, 1, corner)
+
+
+def test_floors_are_shown_with_their_base(on_map):
+    gm, alice, bob, room, pc = on_map["gm"], on_map["alice"], on_map["bob"], on_map["room"], on_map["pc"]
+    maps = f"/api/rooms/{room}/maps"
+    crypt = gm.get(on_map["url"]).json()["id"]
+    upstairs = gm.post(f"{maps}?name=Étage", json=_uvtt()).json()["id"]
+    attic = gm.post(f"{maps}?name=Grenier", json=_uvtt()).json()["id"]
+    assert bob.get(f"{maps}/{upstairs}").status_code == 404
+    # L'étage se pose sur la carte montrée : les joueurs le voient avec elle.
+    listed = gm.patch(f"{maps}/{upstairs}", json={"base_id": crypt, "elevation": 3}).json()
+    assert [(m["id"], m["base_id"], m["elevation"]) for m in listed][:2] == [(crypt, None, 0), (upstairs, crypt, 3)]
+    assert [m["name"] for m in bob.get(maps).json()] == ["Crypte", "Étage"]
+    assert bob.get(f"{maps}/{upstairs}").json()["base_id"] == crypt
+    # Un seul niveau : pas d'étage sur un étage, ni d'étage qui a lui-même des étages, ni sur soi-même.
+    assert gm.patch(f"{maps}/{attic}", json={"base_id": upstairs}).status_code == 422
+    assert gm.patch(f"{maps}/{crypt}", json={"base_id": attic}).status_code == 422
+    assert gm.patch(f"{maps}/{attic}", json={"base_id": attic}).status_code == 422
+    assert bob.patch(f"{maps}/{upstairs}", json={"elevation": 1}).status_code == 403
+    # Le PJ monte : posé à l'étage, il quitte la crypte.
+    assert alice.put(f"{maps}/{upstairs}/tokens/{pc}", json={"x": 2.5, "y": 2.5}).status_code == 200
+    assert pc not in _ids(gm, on_map["url"]) and pc in _ids(gm, f"{maps}/{upstairs}")
+    # Montrer l'étage, c'est montrer son bâtiment. La base supprimée, l'étage reste seul.
+    gm.patch(f"{maps}/{attic}", json={"active": True})
+    assert bob.get(f"{maps}/{upstairs}").status_code == 404
+    assert [m["active"] for m in gm.patch(f"{maps}/{upstairs}", json={"active": True}).json()] == [True, False, False]
+    assert gm.delete(on_map["url"]).status_code == 204
+    assert [(m["id"], m["base_id"]) for m in gm.get(maps).json()] == [(upstairs, None), (attic, None)]
+
+
+def test_shown_map_becoming_a_floor_keeps_players_on_its_building(on_map):
+    gm, bob, room = on_map["gm"], on_map["bob"], on_map["room"]
+    maps = f"/api/rooms/{room}/maps"
+    crypt = gm.get(on_map["url"]).json()["id"]
+    hall = gm.post(f"{maps}?name=Hall", json=_uvtt()).json()["id"]
+    listed = gm.patch(f"{maps}/{crypt}", json={"base_id": hall}).json()
+    assert [(m["id"], m["active"]) for m in listed] == [(crypt, False), (hall, True)]
+    assert {m["name"] for m in bob.get(maps).json()} == {"Crypte", "Hall"}
+    # Remise seule : plus un étage, plus montrée.
+    gm.patch(f"{maps}/{crypt}", json={"base_id": None})
+    assert [m["name"] for m in bob.get(maps).json()] == ["Hall"]
+
+
+def test_volumes_block_the_view(on_map):
+    gm, bob, url = on_map["gm"], on_map["bob"], on_map["url"]
+    gm.put(f"{url}/doors/0", json={"closed": False})
+    assert on_map["wolf"] in _ids(bob, url)
+    pillar = {"x": 3, "y": 0, "w": 1, "h": 10, "height": 2}
+    assert bob.put(f"{url}/volumes", json={"volumes": [pillar]}).status_code == 403
+    assert gm.put(f"{url}/volumes", json={"volumes": [{**pillar, "w": 8}]}).status_code == 422
+    assert gm.put(f"{url}/volumes", json={"volumes": [{**pillar, "height": 0}]}).status_code == 422
+    assert gm.put(f"{url}/volumes", json={"volumes": [pillar]}).json()["volumes"] == [pillar]
+    assert bob.get(url).json()["volumes"] == [pillar]
+    assert _ids(bob, url) == {on_map["pc"]}
+    gm.put(f"{url}/volumes", json={"volumes": []})
+    assert on_map["wolf"] in _ids(bob, url)

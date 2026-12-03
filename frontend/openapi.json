@@ -548,6 +548,138 @@
         }
       }
     },
+    "/api/characters/{character_id}/token-model": {
+      "put": {
+        "tags": [
+          "characters"
+        ],
+        "summary": "Téléverser le pion 3D (.glb)",
+        "description": "Le fichier .glb brut dans le corps de la requête, 8 Mo au plus. Remplace le précédent. Le propriétaire seulement.",
+        "operationId": "set_token_model_api_characters__character_id__token_model_put",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Character Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "model/gltf-binary": {
+              "schema": {
+                "type": "string",
+                "contentMediaType": "application/octet-stream",
+                "title": "Data"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CharacterRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "characters"
+        ],
+        "summary": "Retirer le pion 3D",
+        "operationId": "delete_token_model_api_characters__character_id__token_model_delete",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Character Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CharacterRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "characters"
+        ],
+        "summary": "Pion 3D (.glb)",
+        "description": "Mêmes droits que la fiche. L'URL porte la date d'envoi (`?v=`) : un nouveau modèle change d'adresse, le cache\ndu navigateur peut garder l'ancien sans revalider.",
+        "operationId": "token_model_api_characters__character_id__token_model_get",
+        "parameters": [
+          {
+            "name": "character_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Character Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "model/gltf-binary": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/characters/{character_id}/owner": {
       "put": {
         "tags": [
@@ -2083,7 +2215,7 @@
           "cartes"
         ],
         "summary": "Cartes de la room",
-        "description": "Toutes pour le MJ ; pour un joueur, celle qu'on lui montre (ou aucune).",
+        "description": "Toutes pour le MJ ; pour un joueur, celle qu'on lui montre et ses étages (ou aucune).",
         "operationId": "list_maps_api_rooms__room_id__maps_get",
         "parameters": [
           {
@@ -2241,7 +2373,8 @@
         "tags": [
           "cartes"
         ],
-        "summary": "Montrer une carte aux joueurs, ou ne plus leur en montrer (MJ)",
+        "summary": "Montrer une carte aux joueurs, en faire un étage, régler sa hauteur (MJ)",
+        "description": "Un seul niveau d'étages : on pose une carte sur une carte seule, et une carte qui a des étages n'en devient pas\nun. Si la carte montrée devient un étage, sa nouvelle base est montrée à sa place.",
         "operationId": "update_map_api_rooms__room_id__maps__map_id__patch",
         "parameters": [
           {
@@ -2305,7 +2438,7 @@
           "cartes"
         ],
         "summary": "Supprimer une carte (MJ)",
-        "description": "Ses pions partent avec elle. Si c'était la carte montrée, les joueurs n'en ont plus.",
+        "description": "Ses pions partent avec elle ; ses étages restent, en cartes seules. Si c'était la carte montrée, les joueurs\nn'en ont plus.",
         "operationId": "delete_map_api_rooms__room_id__maps__map_id__delete",
         "parameters": [
           {
@@ -2330,6 +2463,68 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rooms/{room_id}/maps/{map_id}/volumes": {
+      "put": {
+        "tags": [
+          "cartes"
+        ],
+        "summary": "Volumes dessinés sur la carte (MJ)",
+        "description": "Remplace tous les volumes de la carte. Ils bloquent la vue : les joueurs relisent la carte et ses pions.",
+        "operationId": "set_volumes_api_rooms__room_id__maps__map_id__volumes_put",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VolumesUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapRead"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -2470,7 +2665,7 @@
           "cartes"
         ],
         "summary": "Poser, déplacer ou retirer un pion d'une carte",
-        "description": "Le MJ déplace tout pion ; un membre, ceux des PJ. Renvoie les pions de la carte tels que les voit l'appelant.",
+        "description": "Le MJ déplace tout pion ; un membre, ceux des PJ. Poser un pion sur un étage le retire des autres étages du\nbâtiment (il change d'étage). Renvoie les pions de la carte tels que les voit l'appelant.",
         "operationId": "move_token_api_rooms__room_id__maps__map_id__tokens__instance_id__put",
         "parameters": [
           {
@@ -3503,6 +3698,18 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "token_model_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Model At"
           }
         },
         "type": "object",
@@ -3547,6 +3754,18 @@
                 "type": "null"
               }
             ]
+          },
+          "token_model_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Model At"
           }
         },
         "type": "object",
@@ -4740,6 +4959,22 @@
             "type": "boolean",
             "title": "Active"
           },
+          "base_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Id"
+          },
+          "elevation": {
+            "type": "number",
+            "title": "Elevation",
+            "default": 0
+          },
           "width": {
             "type": "number",
             "title": "Width"
@@ -4775,6 +5010,14 @@
             },
             "type": "array",
             "title": "Lights"
+          },
+          "volumes": {
+            "items": {
+              "$ref": "#/components/schemas/Volume"
+            },
+            "type": "array",
+            "title": "Volumes",
+            "default": []
           },
           "tokens": {
             "items": {
@@ -4813,6 +5056,22 @@
           "active": {
             "type": "boolean",
             "title": "Active"
+          },
+          "base_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Id"
+          },
+          "elevation": {
+            "type": "number",
+            "title": "Elevation",
+            "default": 0
           }
         },
         "type": "object",
@@ -4822,21 +5081,49 @@
           "active"
         ],
         "title": "MapSummary",
-        "description": "Carte dans la liste de la room. `active` : celle que voient les joueurs (une au plus)."
+        "description": "Carte dans la liste de la room. `active` : celle que voient les joueurs (une au plus), avec ses étages.\n`base_id` : la carte dont celle-ci est un étage, `elevation` cases plus haut (null : carte seule ou base)."
       },
       "MapUpdate": {
         "properties": {
           "active": {
-            "type": "boolean",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Active"
+          },
+          "base_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Id"
+          },
+          "elevation": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": -100.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elevation"
           }
         },
         "type": "object",
-        "required": [
-          "active"
-        ],
         "title": "MapUpdate",
-        "description": "`active` à true montre la carte aux joueurs (à la place de l'autre) ; à false, plus aucune carte pour eux."
+        "description": "Champs absents : inchangés. `active` à true montre la carte (son bâtiment : la base et ses étages) aux joueurs,\nà la place de l'autre ; à false, plus aucune carte pour eux. `base_id` : en faire un étage de cette carte, ou\nnull pour la remettre seule. `elevation` : hauteur de l'étage au-dessus de sa base, en cases."
       },
       "Monitor": {
         "properties": {
@@ -6914,6 +7201,68 @@
           "visibility"
         ],
         "title": "VisibilityUpdate"
+      },
+      "Volume": {
+        "properties": {
+          "x": {
+            "type": "number",
+            "maximum": 10000.0,
+            "minimum": -10000.0,
+            "title": "X"
+          },
+          "y": {
+            "type": "number",
+            "maximum": 10000.0,
+            "minimum": -10000.0,
+            "title": "Y"
+          },
+          "w": {
+            "type": "number",
+            "maximum": 500.0,
+            "exclusiveMinimum": 0.0,
+            "title": "W"
+          },
+          "h": {
+            "type": "number",
+            "maximum": 500.0,
+            "exclusiveMinimum": 0.0,
+            "title": "H"
+          },
+          "height": {
+            "type": "number",
+            "maximum": 50.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Height"
+          }
+        },
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h",
+          "height"
+        ],
+        "title": "Volume",
+        "description": "Bloc dessiné par le MJ (estrade, pilier, caisse) : rectangle en cases et hauteur. Il bloque la vue."
+      },
+      "VolumesUpdate": {
+        "properties": {
+          "volumes": {
+            "items": {
+              "$ref": "#/components/schemas/Volume"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Volumes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "volumes"
+        ],
+        "title": "VolumesUpdate",
+        "description": "Tous les volumes de la carte (remplacent les précédents)."
       }
     }
   }

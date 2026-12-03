@@ -235,6 +235,8 @@ class CharacterRead(CharacterBase):
     owner: UserPublic | None = None
     created_at: datetime
     updated_at: datetime
+    # Pion 3D téléversé (null : aucun), sur `GET /characters/{id}/token-model`.
+    token_model_at: datetime | None = None
 
 
 class RoomCreate(BaseModel):
@@ -286,6 +288,8 @@ class CharacterSummary(BaseModel):
     kind: CharacterKind
     species: str | None
     owner: UserPublic | None
+    # Pion 3D téléversé (null : aucun) ; sa date sert de version dans l'URL du modèle.
+    token_model_at: datetime | None = None
 
 
 class RoomCharacterRead(BaseModel):
@@ -590,19 +594,42 @@ class MapPing(BaseModel):
 
 
 class MapSummary(BaseModel):
-    """Carte dans la liste de la room. `active` : celle que voient les joueurs (une au plus)."""
+    """Carte dans la liste de la room. `active` : celle que voient les joueurs (une au plus), avec ses étages.
+    `base_id` : la carte dont celle-ci est un étage, `elevation` cases plus haut (null : carte seule ou base)."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     name: str
     active: bool
+    base_id: int | None = None
+    elevation: float = 0
 
 
 class MapUpdate(BaseModel):
-    """`active` à true montre la carte aux joueurs (à la place de l'autre) ; à false, plus aucune carte pour eux."""
+    """Champs absents : inchangés. `active` à true montre la carte (son bâtiment : la base et ses étages) aux joueurs,
+    à la place de l'autre ; à false, plus aucune carte pour eux. `base_id` : en faire un étage de cette carte, ou
+    null pour la remettre seule. `elevation` : hauteur de l'étage au-dessus de sa base, en cases."""
 
-    active: bool
+    active: bool | None = None
+    base_id: int | None = None
+    elevation: float | None = Field(None, allow_inf_nan=False, ge=-100, le=100)
+
+
+class Volume(BaseModel):
+    """Bloc dessiné par le MJ (estrade, pilier, caisse) : rectangle en cases et hauteur. Il bloque la vue."""
+
+    x: Coord
+    y: Coord
+    w: float = Field(allow_inf_nan=False, gt=0, le=500)
+    h: float = Field(allow_inf_nan=False, gt=0, le=500)
+    height: float = Field(allow_inf_nan=False, gt=0, le=50)
+
+
+class VolumesUpdate(BaseModel):
+    """Tous les volumes de la carte (remplacent les précédents)."""
+
+    volumes: list[Volume] = Field(max_length=500)
 
 
 class MapRead(MapSummary):
@@ -616,4 +643,5 @@ class MapRead(MapSummary):
     walls: list[list[float]]
     doors: list[DoorRead]
     lights: list[LightRead]
+    volumes: list[Volume] = []
     tokens: list[TokenRead]

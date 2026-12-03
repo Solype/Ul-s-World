@@ -213,6 +213,32 @@ export interface paths {
         patch: operations["update_character_api_characters__character_id__patch"];
         trace?: never;
     };
+    "/api/characters/{character_id}/token-model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Pion 3D (.glb)
+         * @description Mêmes droits que la fiche. L'URL porte la date d'envoi (`?v=`) : un nouveau modèle change d'adresse, le cache
+         *     du navigateur peut garder l'ancien sans revalider.
+         */
+        get: operations["token_model_api_characters__character_id__token_model_get"];
+        /**
+         * Téléverser le pion 3D (.glb)
+         * @description Le fichier .glb brut dans le corps de la requête, 8 Mo au plus. Remplace le précédent. Le propriétaire seulement.
+         */
+        put: operations["set_token_model_api_characters__character_id__token_model_put"];
+        post?: never;
+        /** Retirer le pion 3D */
+        delete: operations["delete_token_model_api_characters__character_id__token_model_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/characters/{character_id}/owner": {
         parameters: {
             query?: never;
@@ -674,7 +700,7 @@ export interface paths {
         };
         /**
          * Cartes de la room
-         * @description Toutes pour le MJ ; pour un joueur, celle qu'on lui montre (ou aucune).
+         * @description Toutes pour le MJ ; pour un joueur, celle qu'on lui montre et ses étages (ou aucune).
          */
         get: operations["list_maps_api_rooms__room_id__maps_get"];
         put?: never;
@@ -702,13 +728,38 @@ export interface paths {
         post?: never;
         /**
          * Supprimer une carte (MJ)
-         * @description Ses pions partent avec elle. Si c'était la carte montrée, les joueurs n'en ont plus.
+         * @description Ses pions partent avec elle ; ses étages restent, en cartes seules. Si c'était la carte montrée, les joueurs
+         *     n'en ont plus.
          */
         delete: operations["delete_map_api_rooms__room_id__maps__map_id__delete"];
         options?: never;
         head?: never;
-        /** Montrer une carte aux joueurs, ou ne plus leur en montrer (MJ) */
+        /**
+         * Montrer une carte aux joueurs, en faire un étage, régler sa hauteur (MJ)
+         * @description Un seul niveau d'étages : on pose une carte sur une carte seule, et une carte qui a des étages n'en devient pas
+         *     un. Si la carte montrée devient un étage, sa nouvelle base est montrée à sa place.
+         */
         patch: operations["update_map_api_rooms__room_id__maps__map_id__patch"];
+        trace?: never;
+    };
+    "/api/rooms/{room_id}/maps/{map_id}/volumes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Volumes dessinés sur la carte (MJ)
+         * @description Remplace tous les volumes de la carte. Ils bloquent la vue : les joueurs relisent la carte et ses pions.
+         */
+        put: operations["set_volumes_api_rooms__room_id__maps__map_id__volumes_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/rooms/{room_id}/maps/{map_id}/image": {
@@ -759,7 +810,8 @@ export interface paths {
         get?: never;
         /**
          * Poser, déplacer ou retirer un pion d'une carte
-         * @description Le MJ déplace tout pion ; un membre, ceux des PJ. Renvoie les pions de la carte tels que les voit l'appelant.
+         * @description Le MJ déplace tout pion ; un membre, ceux des PJ. Poser un pion sur un étage le retire des autres étages du
+         *     bâtiment (il change d'étage). Renvoie les pions de la carte tels que les voit l'appelant.
          */
         put: operations["move_token_api_rooms__room_id__maps__map_id__tokens__instance_id__put"];
         post?: never;
@@ -1293,6 +1345,8 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /** Token Model At */
+            token_model_at?: string | null;
         };
         /**
          * CharacterSummary
@@ -1307,6 +1361,8 @@ export interface components {
             /** Species */
             species: string | null;
             owner: components["schemas"]["UserPublic"] | null;
+            /** Token Model At */
+            token_model_at?: string | null;
         };
         /**
          * CharacterUpdate
@@ -1917,6 +1973,13 @@ export interface components {
             name: string;
             /** Active */
             active: boolean;
+            /** Base Id */
+            base_id?: number | null;
+            /**
+             * Elevation
+             * @default 0
+             */
+            elevation?: number;
             /** Width */
             width: number;
             /** Height */
@@ -1929,12 +1992,18 @@ export interface components {
             doors: components["schemas"]["DoorRead"][];
             /** Lights */
             lights: components["schemas"]["LightRead"][];
+            /**
+             * Volumes
+             * @default []
+             */
+            volumes?: components["schemas"]["Volume"][];
             /** Tokens */
             tokens: components["schemas"]["TokenRead"][];
         };
         /**
          * MapSummary
-         * @description Carte dans la liste de la room. `active` : celle que voient les joueurs (une au plus).
+         * @description Carte dans la liste de la room. `active` : celle que voient les joueurs (une au plus), avec ses étages.
+         *     `base_id` : la carte dont celle-ci est un étage, `elevation` cases plus haut (null : carte seule ou base).
          */
         MapSummary: {
             /** Id */
@@ -1943,14 +2012,27 @@ export interface components {
             name: string;
             /** Active */
             active: boolean;
+            /** Base Id */
+            base_id?: number | null;
+            /**
+             * Elevation
+             * @default 0
+             */
+            elevation?: number;
         };
         /**
          * MapUpdate
-         * @description `active` à true montre la carte aux joueurs (à la place de l'autre) ; à false, plus aucune carte pour eux.
+         * @description Champs absents : inchangés. `active` à true montre la carte (son bâtiment : la base et ses étages) aux joueurs,
+         *     à la place de l'autre ; à false, plus aucune carte pour eux. `base_id` : en faire un étage de cette carte, ou
+         *     null pour la remettre seule. `elevation` : hauteur de l'étage au-dessus de sa base, en cases.
          */
         MapUpdate: {
             /** Active */
-            active: boolean;
+            active?: boolean | null;
+            /** Base Id */
+            base_id?: number | null;
+            /** Elevation */
+            elevation?: number | null;
         };
         /** Monitor */
         Monitor: {
@@ -2956,6 +3038,30 @@ export interface components {
         VisibilityUpdate: {
             visibility: components["schemas"]["InstanceVisibility"];
         };
+        /**
+         * Volume
+         * @description Bloc dessiné par le MJ (estrade, pilier, caisse) : rectangle en cases et hauteur. Il bloque la vue.
+         */
+        Volume: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+            /** W */
+            w: number;
+            /** H */
+            h: number;
+            /** Height */
+            height: number;
+        };
+        /**
+         * VolumesUpdate
+         * @description Tous les volumes de la carte (remplacent les précédents).
+         */
+        VolumesUpdate: {
+            /** Volumes */
+            volumes: components["schemas"]["Volume"][];
+        };
     };
     responses: never;
     parameters: never;
@@ -3365,6 +3471,103 @@ export interface operations {
                 "application/json": components["schemas"]["CharacterUpdate"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CharacterRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    token_model_api_characters__character_id__token_model_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                character_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "model/gltf-binary": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_token_model_api_characters__character_id__token_model_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                character_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "model/gltf-binary": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CharacterRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_token_model_api_characters__character_id__token_model_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                character_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -4535,6 +4738,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MapSummary"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_volumes_api_rooms__room_id__maps__map_id__volumes_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                map_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VolumesUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapRead"];
                 };
             };
             /** @description Validation Error */

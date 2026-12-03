@@ -142,7 +142,7 @@ def map_tokens(m: RoomMap, gm_view: bool) -> list[TokenRead]:
     placed = sorted(m.tokens, key=lambda t: (t.instance.position, t.instance_id))
     is_pc = lambda t: t.instance.link.character.kind == CharacterKind.PJ  # noqa: E731
     if not gm_view:
-        segments = blocking_segments(m.walls, m.doors)
+        segments = blocking_segments(m.walls, m.doors, m.volumes or [])
         viewers = [(t.x, t.y) for t in placed if is_pc(t)]
         placed = [t for t in placed if is_pc(t) or (
             visible_to_players(t.instance) and seen_by_any(viewers, t.x, t.y, segments))]
@@ -150,16 +150,23 @@ def map_tokens(m: RoomMap, gm_view: bool) -> list[TokenRead]:
 
 
 def active_map(room: Room) -> RoomMap | None:
-    """La carte que voient les joueurs."""
+    """La carte que voient les joueurs (la base de son bâtiment)."""
     return next((m for m in room.maps if m.active), None)
 
 
-def push_tokens(background: BackgroundTasks, m: RoomMap, gm_id: int) -> None:
+def shown_maps(room: Room) -> list[RoomMap]:
+    """Ce que voient les joueurs : la carte montrée et ses étages."""
+    base = active_map(room)
+    return [m for m in room.maps if base is not None and (m is base or m.base_id == base.id)]
+
+
+def push_tokens(background: BackgroundTasks, m: RoomMap, room: Room) -> None:
     """Pousse les pions d'une carte (`room.tokens`) : tous au MJ ; aux joueurs, ceux que voient les PJ, et
-    seulement pour la carte qu'on leur montre."""
+    seulement pour une carte qu'on leur montre."""
     event = lambda gm: {"type": "room.tokens", "map_id": m.id,  # noqa: E731
                         "tokens": [t.model_dump() for t in map_tokens(m, gm_view=gm)]}
-    gm_event, player_event = event(True), (event(False) if m.active else None)
+    gm_id = room.gm_id
+    gm_event, player_event = event(True), (event(False) if m in shown_maps(room) else None)
     background.add_task(manager.broadcast_each, room_channel(m.room_id),
                         lambda uid: gm_event if uid == gm_id else player_event)
 
@@ -298,8 +305,8 @@ def set_visibility(room_id: int, instance_id: int, payload: VisibilityUpdate, ba
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Un PJ est toujours visible")
     instance.visibility = payload.visibility
     read = _save_and_push(session, background, instance, user)
-    if (m := active_map(instance.link.room)) is not None:
-        push_tokens(background, m, user.id)
+    for m in shown_maps(instance.link.room):
+        push_tokens(background, m, instance.link.room)
     return read
 
 
