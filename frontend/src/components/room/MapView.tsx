@@ -805,14 +805,15 @@ export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onFloor }: {
       </Button>
       {/* Étages : poser cette carte sur une autre. Une carte qui a des étages reste une base. */}
       {!hasFloors && bases.length > 0 && (
-        <Select value={String(current?.base_id ?? "")} onValueChange={(v) => {
+        // Toujours une valeur et un <SelectValue /> : sans eux, Radix n'a rien où placer le menu et il ne s'ouvre pas.
+        <Select value={current?.base_id ? String(current.base_id) : "none"} onValueChange={(v) => {
           const base = v === "none" ? null : Number(v);
           // Nouvel étage : 2 cases au-dessus du plus haut du bâtiment, s'il n'avait pas déjà sa hauteur.
           const top = Math.max(0, ...maps.filter((m) => m.base_id === base && m.id !== mapId).map(floorLevel));
           onFloor(base, base === null ? 0 : current?.base_id ? current.elevation ?? 0 : top + 2);
         }}>
           <SelectTrigger size="sm" className="min-w-36" title="Poser cette carte sur une autre : un étage du même bâtiment">
-            <Layers />{current?.base_id ? <SelectValue /> : <span>Carte seule</span>}
+            <Layers /><SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="none">Carte seule</SelectItem>
