@@ -813,10 +813,11 @@ export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onFloor }: {
           onFloor(base, base === null ? 0 : current?.base_id ? current.elevation ?? 0 : top + 2);
         }}>
           <SelectTrigger size="sm" className="min-w-36" title="Poser cette carte sur une autre : un étage du même bâtiment">
-            <Layers /><SelectValue />
+            {/* Carte seule : l'invite plutôt que l'option choisie, pour qu'on comprenne à quoi sert le menu. */}
+            <Layers /><SelectValue>{current?.base_id ? undefined : "Empiler sur…"}</SelectValue>
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="none">Carte seule</SelectItem>
+            <SelectItem value="none">Ne pas empiler</SelectItem>
             {bases.map((b) => <SelectItem key={b.id} value={String(b.id)}>Étage de {b.name}</SelectItem>)}
           </SelectContent>
         </Select>
