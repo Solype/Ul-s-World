@@ -445,7 +445,7 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
             ) : (
               <MapView key={map.id} roomId={id} map={map} instances={instances} isGM={isGM} onMove={moveToken}
                 onDoor={setDoor} canMove={(i) => isGM || i.character.kind === "pj"}
-                pings={pings.filter((p) => p.mapId === map.id)} onPing={sendPing} userId={user.id} />
+                pings={pings.filter((p) => p.mapId === map.id)} onPing={sendPing} userId={user.id} defs={rules?.monitors} />
             )}
           </TabsContent>
           <TabsContent value="plaquettes" className="flex flex-col gap-3">

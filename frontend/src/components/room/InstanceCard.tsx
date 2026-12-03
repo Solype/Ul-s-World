@@ -14,7 +14,7 @@ import DamagePopover, { type DamageInput } from "./DamagePopover";
 import StatusTags, { COLORS, type StatusActions, type StatusSuggestion } from "./StatusTags";
 
 /** Couleur de chaque moniteur de condition (clés : rules/monitors.py MONITORS), de l'anneau extérieur vers le centre. */
-const RING_COLORS: Record<string, { stroke: string; glow: string; dot: string }> = {
+export const RING_COLORS: Record<string, { stroke: string; glow: string; dot: string }> = {
   physique: { stroke: "stroke-red-500", glow: "drop-shadow-[0_0_3px_var(--color-red-500)]", dot: "bg-red-500" },
   mental: { stroke: "stroke-violet-500", glow: "drop-shadow-[0_0_3px_var(--color-violet-500)]", dot: "bg-violet-500" },
   pathologique: { stroke: "stroke-emerald-500", glow: "drop-shadow-[0_0_3px_var(--color-emerald-500)]", dot: "bg-emerald-500" },

@@ -6,11 +6,13 @@ import {
   lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type MouseEvent, type PointerEvent,
 } from "react";
-import type { CharacterKind, Instance, MapSummary, MapToken, RoomMap } from "@/api/client";
+import type { CharacterKind, Instance, MapSummary, MapToken, MonitorDef, RoomMap } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { insidePolygon, visibilityPolygon, type Point, type Segment } from "@/lib/vision";
+import { RING_COLORS } from "./InstanceCard";
+import { COLORS as STATUS_COLORS } from "./StatusTags";
 
 /** Signal éphémère sur la carte (`room.ping`) : qui l'a lancé dit sa couleur. */
 export type MapPingMark = { key: number; x: number; y: number; fromGM: boolean };
@@ -31,6 +33,8 @@ type Props = {
   onPing?: (x: number, y: number) => void;
   /** Compte connecté : « mon perso » centre la carte sur ses pions. */
   userId?: number;
+  /** Définitions des moniteurs (GET /api/rules) : intitulés et ordre des anneaux autour des pions. */
+  defs?: Record<string, MonitorDef>;
 };
 
 const COLORS: Record<CharacterKind, string> = { pj: "#2563eb", pnj: "#d97706", monstre: "#dc2626" };
@@ -48,6 +52,32 @@ const parsePoints = (s: string) => s.split(" ").map((p) => p.split(",").map(Numb
 const tokenLabel = (i: Instance) => `${i.character.name.slice(0, 2)}${i.number ?? ""}`;
 const fullName = (i: Instance) => `${i.character.name}${i.number ? ` ${i.number}` : ""}`;
 const clampCell = (c: number) => Math.min(Math.max(c, CELL_MIN), CELL_MAX);
+/** Anneaux des moniteurs autour d'un pion (en cases) : le premier juste hors du pion, les suivants vers l'extérieur. */
+const RING_R = 0.5, RING_STEP = 0.08, RING_STROKE = 0.06;
+const MAX_DOTS = 6; // pastilles de statut au-dessus d'un pion ; le détail est dans l'info-bulle
+/** Arc de 270° de rayon r centré sur le pion, ouvert en bas (comme le jeton de la plaquette). */
+const arcPath = (r: number) => {
+  const d = r * Math.SQRT1_2;
+  return `M ${-d} ${d} A ${r} ${r} 0 1 1 ${d} ${d}`;
+};
+type Gauge = { key: string; label: string; current: number; max: number };
+/** Moniteurs et statuts montrés sur le pion. `secret` (MJ en vue des joueurs) : ce que le serveur leur enverrait. */
+const tokenInfo = (i: Instance, defs: Record<string, MonitorDef> | undefined, secret: boolean) => {
+  const shown = !secret || i.character.kind === "pj" || i.visibility === "revele";
+  const keys = shown ? Object.keys(defs ?? i.monitors).filter((k) => k in i.monitors) : [];
+  const gauges: Gauge[] = keys.map((k) => ({ key: k, label: defs?.[k]?.label ?? k, ...i.monitors[k] }));
+  const statuses = (i.statuses ?? []).filter((s) => !secret || !s.hidden);
+  return {
+    rings: gauges.filter((g) => g.key !== "mana"),
+    mana: gauges.find((g) => g.key === "mana"),
+    statuses,
+    broken: gauges.some((g) => g.key !== "mana" && g.max > 0 && g.current === 0),
+    lines: [
+      gauges.map((g) => `${g.label} ${g.current}/${g.max}`).join(" · "),
+      statuses.map((s) => s.label).join(" · "),
+    ].filter(Boolean),
+  };
+};
 
 // Three.js (~150 Ko gzip) n'est chargé qu'à la première bascule en 3D.
 const MapScene3D = lazy(() => import("./MapScene3D"));
@@ -77,7 +107,7 @@ type Gesture =
  * choisit sous la carte puis on touche une case. On glisse le fond pour faire défiler, molette ou pincer pour
  * zoomer ; double-clic ou appui long pour montrer un endroit aux autres ; la règle mesure en cases.
  */
-export default function MapView({ roomId, map, instances, isGM, canMove, onMove, onDoor, pings = [], onPing, userId }: Props) {
+export default function MapView({ roomId, map, instances, isGM, canMove, onMove, onDoor, pings = [], onPing, userId, defs }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
   const maskId = useId(), gridId = useId();
@@ -211,6 +241,7 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
     return () => window.clearTimeout(timer);
   }, [info]);
   const fog = !isGM || playerView;
+  const secret = isGM && playerView;
   const walls = useMemo(() => [...map.walls, ...map.doors.filter((d) => d.closed).map((d) => [...d.a, ...d.b])] as Segment[],
     [map.walls, map.doors]);
   // Vision recalculée quand un pion est posé, pas pendant qu'on le glisse.
@@ -496,27 +527,61 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
             const i = byId.get(t.instance_id)!;
             const movableToken = canMove(i) && !measuring;
             const lifted = touch && drag?.id === t.instance_id; // au doigt, le pion glissé passe au-dessus du doigt
+            const s = tokenInfo(i, defs, secret);
+            const ringsTop = RING_R + Math.max(s.rings.length - 1, 0) * RING_STEP + RING_STROKE;
+            const dots = s.statuses.slice(0, MAX_DOTS);
             return (
               <g key={t.instance_id} transform={`translate(${t.x} ${t.y - (lifted ? 0.9 : 0)})${lifted ? " scale(1.3)" : ""}`}
                 opacity={i.visibility === "cache" ? 0.5 : 1}
                 className={cn(movableToken && "cursor-grab")} onPointerDown={(e) => grab(e, t)}
                 onClick={() => setInfo(t.instance_id)}>
-                <title>{fullName(i)}{i.visibility === "cache" ? " (caché aux joueurs)" : ""}</title>
+                <title>{[`${fullName(i)}${i.visibility === "cache" ? " (caché aux joueurs)" : ""}`, ...s.lines].join("\n")}</title>
                 {touch && <circle r={0.5} fill="transparent" />}
+                {/* Moniteurs de condition : un anneau chacun, rempli des points qui restent. */}
+                {s.rings.map((g, n) => {
+                  const path = arcPath(RING_R + n * RING_STEP);
+                  return (
+                    <g key={g.key} pointerEvents="none" fill="none" strokeLinecap="round">
+                      <path d={path} stroke="black" strokeOpacity={0.6} strokeWidth={RING_STROKE + 0.02} />
+                      {g.max > 0 && g.current > 0 && (
+                        <path d={path} strokeWidth={RING_STROKE} pathLength={g.max}
+                          strokeDasharray={`${Math.min(g.current, g.max)} ${g.max + 1}`}
+                          className={RING_COLORS[g.key]?.stroke ?? "stroke-primary"} />
+                      )}
+                    </g>
+                  );
+                })}
                 <circle r={0.42} fill={COLORS[i.character.kind]} strokeWidth={0.06}
-                  stroke={drag?.id === t.instance_id ? "#facc15" : "white"} />
-                <text fontSize={0.3} textAnchor="middle" dominantBaseline="central" fill="white" pointerEvents="none">
-                  {tokenLabel(i)}</text>
+                  stroke={drag?.id === t.instance_id ? "#facc15" : s.broken ? "#ef4444" : "white"} />
+                <text fontSize={s.broken ? 0.4 : 0.3} textAnchor="middle" dominantBaseline="central" fill="white" pointerEvents="none">
+                  {s.broken ? "☠" : tokenLabel(i)}</text>
+                {/* Mana : barre dans l'ouverture des anneaux, rouge si négatif. */}
+                {s.mana && s.mana.max > 0 && (
+                  <g pointerEvents="none">
+                    <rect x={-0.3} y={0.47} width={0.6} height={0.08} fill="black" fillOpacity={0.7} />
+                    <rect x={-0.3} y={0.47} height={0.08} width={0.6 * Math.min(1, Math.abs(s.mana.current) / s.mana.max)}
+                      className={s.mana.current < 0 ? "fill-red-500" : "fill-sky-400"} />
+                  </g>
+                )}
+                {/* Statuts : une pastille de leur couleur chacun, au-dessus du pion (pointillée : caché aux joueurs). */}
+                {dots.map((st, n) => (
+                  <circle key={st.id} cx={(n - (dots.length - 1) / 2) * 0.17} cy={-ringsTop - 0.08} r={0.065}
+                    className={STATUS_COLORS[st.color ?? "neutre"].fill} stroke="black" strokeWidth={0.02}
+                    strokeDasharray={st.hidden ? "0.03 0.02" : undefined} pointerEvents="none" />
+                ))}
               </g>
             );
           })}
-          {infoToken && !drag && (
-            <text x={infoToken.x} y={infoToken.y - 0.5 - px * 6} fontSize={px * 14} fontWeight={600} textAnchor="middle"
-              fill="white" stroke="black" strokeWidth={px * 3.5} paintOrder="stroke" pointerEvents="none">
-              {fullName(byId.get(infoToken.instance_id)!)}
-              {byId.get(infoToken.instance_id)!.visibility === "cache" ? " (caché)" : ""}
-            </text>
-          )}
+          {infoToken && !drag && (() => {
+            const i = byId.get(infoToken.instance_id)!;
+            const lines = [`${fullName(i)}${i.visibility === "cache" ? " (caché)" : ""}`, ...tokenInfo(i, defs, secret).lines];
+            // Au-dessus des anneaux et des pastilles ; la dernière ligne au plus près du pion.
+            return lines.map((line, n) => (
+              <text key={n} x={infoToken.x} y={infoToken.y - 0.95 - px * 6 - (lines.length - 1 - n) * px * 17}
+                fontSize={px * (n ? 12 : 14)} fontWeight={n ? 500 : 600} textAnchor="middle"
+                fill="white" stroke="black" strokeWidth={px * 3.5} paintOrder="stroke" pointerEvents="none">{line}</text>
+            ));
+          })()}
           {pings.map((p) => (
             <g key={p.key} transform={`translate(${p.x} ${p.y})`} pointerEvents="none"
               stroke={p.fromGM ? "#f43f5e" : "#facc15"} fill="none">
