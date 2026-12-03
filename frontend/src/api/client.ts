@@ -46,6 +46,7 @@ export type InstanceVisibility = components["schemas"]["InstanceVisibility"];
 export type RoomMap = components["schemas"]["MapRead"];
 export type MapSummary = components["schemas"]["MapSummary"];
 export type MapToken = components["schemas"]["TokenRead"];
+export type MapVolume = components["schemas"]["Volume"];
 export type GodCode = components["schemas"]["GodCode"];
 export type GodPower = components["schemas"]["GodPower"];
 export type PowerTierDef = components["schemas"]["PowerTierDef"];

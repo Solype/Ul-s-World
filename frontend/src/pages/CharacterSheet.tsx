@@ -1,6 +1,8 @@
-import { ArrowLeft, FileJson, Printer } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { ArrowLeft, Box, FileJson, Printer, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
 import { api, type Attribute, type Character, type ValidationReport } from "@/api/client";
+import { useUser } from "@/auth/AuthContext";
 import { unlockedPowers } from "@/components/GodPowers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,6 +27,41 @@ function Block({ title, children, className }: { title: string; children: ReactN
 
 const Empty = () => <span className="text-muted-foreground">—</span>;
 
+/** Propriétaire : téléverser le pion 3D du personnage (.glb), vu à sa place sur la carte en relief. Pas de filtre
+ * d'extension : le sélecteur d'Android griserait le .glb, qu'il ne connaît pas. */
+function TokenModelButtons({ c, onChange }: { c: Character; onChange: (c: Character) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const url = `/api/characters/${c.id}/token-model`;
+  const upload = async (file: File) => {
+    // Corps brut (pas de JSON) : fetch plutôt que le client typé.
+    const res = await fetch(url, { method: "PUT", body: file, headers: { "Content-Type": "model/gltf-binary" } });
+    if (res.ok) { onChange(await res.json()); toast.success("Pion 3D enregistré"); return; }
+    const detail = res.status === 413 ? "Modèle trop lourd : 8 Mo au plus" : (await res.json().catch(() => null))?.detail;
+    toast.error(typeof detail === "string" ? detail : "Modèle refusé : il faut un fichier .glb");
+  };
+  const remove = async () => {
+    const res = await fetch(url, { method: "DELETE" });
+    if (res.ok) onChange(await res.json());
+    else toast.error("Suppression impossible");
+  };
+  return (
+    <>
+      <input ref={input} type="file" hidden onChange={(e) => {
+        const file = e.target.files?.[0];
+        e.target.value = "";
+        if (file) void upload(file);
+      }} />
+      <Button variant="outline" onClick={() => input.current?.click()}
+        title="Modèle 3D (.glb, 8 Mo au plus) qui remplace la figurine sur la carte en relief">
+        <Box data-icon="inline-start" />{c.token_model_at ? "Changer le pion 3D" : "Pion 3D"}
+      </Button>
+      {c.token_model_at && (
+        <Button variant="ghost" size="icon" aria-label="Retirer le pion 3D" title="Retirer le pion 3D" onClick={remove}><X /></Button>
+      )}
+    </>
+  );
+}
+
 /**
  * Fiche de personnage à lire ou imprimer (Imprimer → PDF), sur le modèle de refdoc/Fiche PJ vide.pdf.
  * Elle montre la version enregistrée du personnage.
@@ -35,6 +72,7 @@ export default function CharacterSheet({ id, onClose, embedded = false }: {
   embedded?: boolean;
 }) {
   const rules = useRules();
+  const user = useUser();
   const [c, setC] = useState<Character | null>(null);
   const [report, setReport] = useState<ValidationReport | null>(null);
   const [missing, setMissing] = useState(false);
@@ -106,6 +144,7 @@ export default function CharacterSheet({ id, onClose, embedded = false }: {
       <div className={cn("flex flex-wrap items-center gap-2 print:hidden", embedded && "pr-8")}>
         {!embedded && <Button variant="ghost" size="icon" aria-label="Retour" onClick={onClose}><ArrowLeft /></Button>}
         <h1 className="flex-1 truncate text-xl font-semibold">Fiche de {c.name}</h1>
+        {(c.owner?.id === user.id || user.is_admin) && <TokenModelButtons c={c} onChange={setC} />}
         <Button variant="outline" onClick={() => exportCharacter(id)}><FileJson data-icon="inline-start" />JSON</Button>
         {embedded ? (
           // Imprimer depuis une fenêtre superposée imprimerait la page derrière : on ouvre la fiche seule.

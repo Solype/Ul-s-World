@@ -5,11 +5,11 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { toast } from "sonner";
 import {
   api, type Character, type ChatMessage, type Instance, type InstanceVisibility, type Room, type RoomCharacter, type RoomGroup,
-  type MapSummary, type RoomMap, type UserPublic,
+  type MapSummary, type MapVolume, type RoomMap, type UserPublic,
 } from "@/api/client";
 import { useUser } from "@/auth/AuthContext";
 import type { DamageInput } from "@/components/room/DamagePopover";
-import MapView, { MapPicker, MapUploadButton, type MapPingMark } from "@/components/room/MapView";
+import MapView, { buildingOf, FloorTabs, MapPicker, MapUploadButton, type MapPingMark } from "@/components/room/MapView";
 import RoomBoard, { newGroupLayout, type Layout } from "@/components/room/RoomBoard";
 import type { StatusActions, StatusColor } from "@/components/room/StatusTags";
 import { Badge } from "@/components/ui/badge";
@@ -99,14 +99,17 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
     api.GET("/api/rooms/{room_id}/maps", path(id)).then(({ data }) => setMaps(data ?? []));
   }, [id]);
   useEffect(loadMaps, [loadMaps]);
-  // Le MJ reste sur la carte qu'il regarde tant qu'elle existe ; sinon (et pour un joueur), celle qui est montrée.
+  // On reste sur la carte (l'étage) qu'on regarde tant qu'on la voit encore ; sinon, celle qui est montrée. Un joueur
+  // ne reçoit que la carte montrée et ses étages : un autre bâtiment montré le ramène à sa base.
   const isGMNow = room?.gm.id === user.id;
   useEffect(() => {
     if (!maps) return;
-    setMapId((current) => (isGMNow && maps.some((m) => m.id === current) ? current
+    setMapId((current) => (maps.some((m) => m.id === current) ? current
       : (maps.find((m) => m.active) ?? (isGMNow ? maps[0] : undefined))?.id ?? null));
   }, [maps, isGMNow]);
   const mapsLoaded = maps !== undefined;
+  // Le bâtiment de la carte regardée : onglets d'étages, et empilement en 3D.
+  const floors = maps && mapId !== null ? buildingOf(maps, mapId) : [];
   const loadMap = useCallback(() => {
     if (mapId === null) return setMap(mapsLoaded ? null : undefined);
     api.GET("/api/rooms/{room_id}/maps/{map_id}", { params: { path: { room_id: id, map_id: mapId } } })
@@ -211,7 +214,21 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
   const deleteMap = async (mapId: number) => {
     const { error } = await api.DELETE("/api/rooms/{room_id}/maps/{map_id}", { params: { path: mapPath(mapId) } });
     if (error) toast.error("Suppression impossible");
-    else setMaps((list) => list?.filter((m) => m.id !== mapId));
+    // Ses étages restent, en cartes seules.
+    else setMaps((list) => list?.filter((m) => m.id !== mapId).map((m) => (m.base_id === mapId ? { ...m, base_id: null } : m)));
+  };
+  const setFloor = async (mapId: number, base: number | null, elevation: number) => {
+    const { data, error } = await api.PATCH("/api/rooms/{room_id}/maps/{map_id}",
+      { params: { path: mapPath(mapId) }, body: { base_id: base, elevation } });
+    if (data) setMaps(data);
+    else toast.error(typeof error?.detail === "string" ? error.detail : "Étage impossible");
+  };
+  const setVolumes = async (volumes: MapVolume[]) => {
+    if (!map) return;
+    const { data } = await api.PUT("/api/rooms/{room_id}/maps/{map_id}/volumes",
+      { params: { path: mapPath(map.id) }, body: { volumes } });
+    if (data) setMap(data);
+    else toast.error("Volume impossible");
   };
   const moveToken = async (instanceId: number, x: number | null, y: number | null) => {
     if (!map) return;
@@ -430,8 +447,9 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
           <TabsContent value="carte" className="flex flex-col gap-3">
             {isGM && !!maps?.length && mapId !== null && (
               <MapPicker maps={maps} mapId={mapId} onPick={setMapId} onShow={(active) => showMap(mapId, active)}
-                onDelete={() => setDeletingMap(true)} />
+                onDelete={() => setDeletingMap(true)} onFloor={(base, elevation) => setFloor(mapId, base, elevation)} />
             )}
+            {floors.length > 1 && mapId !== null && <FloorTabs floors={floors} mapId={mapId} onPick={setMapId} />}
             {map === undefined ? (
               <Skeleton className="h-96" />
             ) : map === null ? (
@@ -445,7 +463,8 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
             ) : (
               <MapView key={map.id} roomId={id} map={map} instances={instances} isGM={isGM} onMove={moveToken}
                 onDoor={setDoor} canMove={(i) => isGM || i.character.kind === "pj"}
-                pings={pings.filter((p) => p.mapId === map.id)} onPing={sendPing} userId={user.id} defs={rules?.monitors} />
+                pings={pings.filter((p) => p.mapId === map.id)} onPing={sendPing} userId={user.id} defs={rules?.monitors}
+                onVolumes={isGM ? setVolumes : undefined} floors={floors} />
             )}
           </TabsContent>
           <TabsContent value="plaquettes" className="flex flex-col gap-3">

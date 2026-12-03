@@ -1,13 +1,15 @@
 import {
-  Box, Eye, EyeOff, Grid3x3, LocateFixed, Map as MapIcon, Maximize, Maximize2, Minimize, Ruler, Trash2, Upload, X, ZoomIn,
-  ZoomOut,
+  Box, Boxes, Eye, EyeOff, Grid3x3, Layers, LocateFixed, Map as MapIcon, Maximize, Maximize2, Minimize, Ruler, Trash2,
+  Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import {
   lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type MouseEvent, type PointerEvent,
 } from "react";
-import type { CharacterKind, Instance, MapSummary, MapToken, MonitorDef, RoomMap } from "@/api/client";
+import { api, type CharacterKind, type Instance, type MapSummary, type MapToken, type MapVolume, type MonitorDef,
+  type RoomMap } from "@/api/client";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { insidePolygon, visibilityPolygon, type Point, type Segment } from "@/lib/vision";
@@ -35,6 +37,10 @@ type Props = {
   userId?: number;
   /** Définitions des moniteurs (GET /api/rules) : intitulés et ordre des anneaux autour des pions. */
   defs?: Record<string, MonitorDef>;
+  /** MJ : remplacer les volumes dessinés sur la carte. Absent : pas d'outil « Volume ». */
+  onVolumes?: (volumes: MapVolume[]) => void;
+  /** Le bâtiment de la carte (elle comprise) : les autres étages sont empilés, translucides, dans la vue 3D. */
+  floors?: MapSummary[];
 };
 
 const COLORS: Record<CharacterKind, string> = { pj: "#2563eb", pnj: "#d97706", monstre: "#dc2626" };
@@ -52,6 +58,11 @@ const parsePoints = (s: string) => s.split(" ").map((p) => p.split(",").map(Numb
 const tokenLabel = (i: Instance) => `${i.character.name.slice(0, 2)}${i.number ?? ""}`;
 const fullName = (i: Instance) => `${i.character.name}${i.number ? ` ${i.number}` : ""}`;
 const clampCell = (c: number) => Math.min(Math.max(c, CELL_MIN), CELL_MAX);
+/** Les quatre côtés d'un volume : ils bloquent la vue comme des murs (comme `app/vision.py`). */
+const volumeEdges = ({ x, y, w, h }: MapVolume): Segment[] =>
+  [[x, y, x + w, y], [x + w, y, x + w, y + h], [x + w, y + h, x, y + h], [x, y + h, x, y]];
+/** Hauteur d'une carte dans son bâtiment, en cases : la base est au niveau 0. */
+export const floorLevel = (m: { base_id?: number | null; elevation?: number }) => (m.base_id ? m.elevation ?? 0 : 0);
 /** Anneaux des moniteurs autour d'un pion (en cases) : le premier juste hors du pion, les suivants vers l'extérieur. */
 const RING_R = 0.5, RING_STEP = 0.08, RING_STROKE = 0.06;
 const MAX_DOTS = 6; // pastilles de statut au-dessus d'un pion ; le détail est dans l'info-bulle
@@ -98,7 +109,8 @@ const loadExplored = (key: string): string[] => {
 type Gesture =
   | { kind: "pan"; id: number; x: number; y: number; left: number; top: number; moved: boolean }
   | { kind: "pinch"; dist: number; mid: { x: number; y: number } }
-  | { kind: "measure"; id: number };
+  | { kind: "measure"; id: number }
+  | { kind: "volume"; id: number };
 
 /**
  * Carte de la room : image, grille, portes, pions. Brouillard pour les joueurs (et le MJ en « vue des joueurs ») :
@@ -107,7 +119,9 @@ type Gesture =
  * choisit sous la carte puis on touche une case. On glisse le fond pour faire défiler, molette ou pincer pour
  * zoomer ; double-clic ou appui long pour montrer un endroit aux autres ; la règle mesure en cases.
  */
-export default function MapView({ roomId, map, instances, isGM, canMove, onMove, onDoor, pings = [], onPing, userId, defs }: Props) {
+export default function MapView({
+  roomId, map, instances, isGM, canMove, onMove, onDoor, pings = [], onPing, userId, defs, onVolumes, floors,
+}: Props) {
   const box = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
   const maskId = useId(), gridId = useId();
@@ -123,6 +137,10 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
   const [grid, setGrid] = useState(() => load(GRID_KEY) === "1");
   const [measuring, setMeasuring] = useState(false);
   const [ruler, setRuler] = useState<{ a: Point; b: Point } | null>(null);
+  // Outil « Volume » (MJ) : glisser de case en case trace un bloc de `volumeHeight` cases ; toucher un bloc l'efface.
+  const [drawing, setDrawing] = useState(false);
+  const [volumeHeight, setVolumeHeight] = useState(1);
+  const [sketch, setSketch] = useState<{ a: Point; b: Point } | null>(null);
   const toggleView = () => setView((v) => { const next = v === "3d" ? "2d" : "3d"; save(VIEW_KEY, next); return next; });
   const toggleGrid = () => setGrid((g) => { save(GRID_KEY, g ? "0" : "1"); return !g; });
   const [full, setFull] = useState(false); // plein écran (dans la page : l'app Android n'a pas l'API Fullscreen)
@@ -214,6 +232,8 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
       setPlacing(null);
       setRuler(null);
       setMeasuring(false);
+      setDrawing(false);
+      setSketch(null);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -242,8 +262,8 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
   }, [info]);
   const fog = !isGM || playerView;
   const secret = isGM && playerView;
-  const walls = useMemo(() => [...map.walls, ...map.doors.filter((d) => d.closed).map((d) => [...d.a, ...d.b])] as Segment[],
-    [map.walls, map.doors]);
+  const walls = useMemo(() => [...map.walls, ...map.doors.filter((d) => d.closed).map((d) => [...d.a, ...d.b]),
+    ...(map.volumes ?? []).flatMap(volumeEdges)] as Segment[], [map.walls, map.doors, map.volumes]);
   // Vision recalculée quand un pion est posé, pas pendant qu'on le glisse.
   const viewers = placed.filter((t) => byId.get(t.instance_id)?.character.kind === "pj").map((t) => `${t.x},${t.y}`).join(";");
   const seen = useMemo(() => !fog || !viewers ? [] : viewers.split(";").map((v) => {
@@ -277,7 +297,7 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
     return { x: p.x, y: p.y };
   };
   const grab = (e: PointerEvent, t: MapToken) => {
-    if (measuring || !canMove(byId.get(t.instance_id)!)) return;
+    if (measuring || drawing || !canMove(byId.get(t.instance_id)!)) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrag({ id: t.instance_id, x: t.x, y: t.y });
@@ -311,6 +331,7 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
     if (pointers.current.size === 2) {
       // Deuxième doigt : on zoome, la règle ou le glisser en cours s'arrêtent.
       if (gesture.current?.kind === "measure") setRuler(null);
+      if (gesture.current?.kind === "volume") setSketch(null);
       gesture.current = { kind: "pinch", ...midpoint() };
       swallowClick.current = true;
       return;
@@ -321,6 +342,13 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
       const p = toMap(e), a: Point = [snap(p.x, map.width), snap(p.y, map.height)];
       setRuler({ a, b: a });
       gesture.current = { kind: "measure", id: e.pointerId };
+      return;
+    }
+    if (drawing) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const c = cellAt(toMap(e));
+      setSketch({ a: c, b: c });
+      gesture.current = { kind: "volume", id: e.pointerId };
       return;
     }
     const b = box.current!;
@@ -347,6 +375,9 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
     } else if (g?.kind === "measure" && g.id === e.pointerId) {
       const p = toMap(e);
       setRuler((r) => r && { a: r.a, b: [snap(p.x, map.width), snap(p.y, map.height)] });
+    } else if (g?.kind === "volume" && g.id === e.pointerId) {
+      const c = cellAt(toMap(e));
+      setSketch((s) => s && { a: s.a, b: c });
     } else if (g?.kind === "pan" && g.id === e.pointerId) {
       const dx = e.clientX - g.x, dy = e.clientY - g.y;
       if (!g.moved && Math.hypot(dx, dy) > CLICK_SLOP) {
@@ -365,10 +396,33 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
     if (drag) return void drop();
     pointers.current.delete(e.pointerId);
     cancelPress();
+    if (gesture.current?.kind === "volume" && gesture.current.id === e.pointerId) finishVolume();
     // Un doigt reste après un pincement : il ne défile pas (sa position de départ n'a plus de sens).
     if (gesture.current?.kind !== "pinch" || pointers.current.size === 0) gesture.current = null;
   };
+  /** Case (coin haut-gauche) sous un point de la carte. */
+  const cellAt = (p: { x: number; y: number }): Point => [
+    Math.min(Math.max(Math.floor(p.x), 0), Math.ceil(map.width) - 1),
+    Math.min(Math.max(Math.floor(p.y), 0), Math.ceil(map.height) - 1),
+  ];
+  /** Fin du tracé : un bloc qui couvre les cases de départ et d'arrivée. Une seule case touchée dans un bloc : on l'efface. */
+  const finishVolume = () => {
+    const s = sketch;
+    setSketch(null);
+    if (!s || !onVolumes) return;
+    const volumes = map.volumes ?? [];
+    const [[ax, ay], [bx, by]] = [s.a, s.b];
+    if (ax === bx && ay === by) {
+      const hit = volumes.findIndex((v) => ax + 0.5 > v.x && ax + 0.5 < v.x + v.w && ay + 0.5 > v.y && ay + 0.5 < v.y + v.h);
+      if (hit >= 0) return onVolumes(volumes.filter((_, n) => n !== hit));
+    }
+    const x = Math.min(ax, bx), y = Math.min(ay, by);
+    onVolumes([...volumes, { x, y, w: Math.min(Math.max(ax, bx) + 1, map.width) - x,
+      h: Math.min(Math.max(ay, by) + 1, map.height) - y, height: volumeHeight }]);
+  };
+
   const pointerCancel = (e: PointerEvent<SVGSVGElement>) => {
+    setSketch(null);
     setDrag(null);
     pointers.current.delete(e.pointerId);
     cancelPress();
@@ -400,9 +454,30 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
         color: g.key === "mana" ? (g.current < 0 ? "#ef4444" : "#38bdf8") : RING_COLORS[g.key]?.hex ?? "#a1a1aa",
         ratio: Math.min(1, Math.abs(g.current) / g.max),
       })),
-      dots: s.statuses.slice(0, MAX_DOTS).map((st) => ({ color: STATUS_COLORS[st.color ?? "neutre"].hex, hidden: !!st.hidden })) };
+      dots: s.statuses.slice(0, MAX_DOTS).map((st) => ({ color: STATUS_COLORS[st.color ?? "neutre"].hex, hidden: !!st.hidden })),
+      // La date d'envoi dans l'URL : un nouveau modèle change d'adresse (le serveur le laisse en cache).
+      model: i.character.token_model_at
+        ? `/api/characters/${i.character.id}/token-model?v=${encodeURIComponent(i.character.token_model_at)}` : undefined };
   }), [tokenKey, byId, defs, secret]); // `tokens` est un nouveau tableau à chaque rendu : la clé dit s'il a vraiment changé
   // byId change avec les instances : moniteurs et statuts à jour.
+  const volumes3d = useMemo(() => map.volumes ?? [], [map.volumes]);
+  // Autres étages du bâtiment, lus seulement en 3D. Sous le brouillard, une dalle sans plan : rien à révéler.
+  const otherFloors = (floors ?? []).filter((f) => f.id !== map.id).map((f) => f.id).join(",");
+  const [floorMaps, setFloorMaps] = useState<RoomMap[]>([]);
+  useEffect(() => {
+    if (view !== "3d" || !otherFloors) return setFloorMaps([]);
+    let alive = true;
+    Promise.all(otherFloors.split(",").map((id) => api.GET("/api/rooms/{room_id}/maps/{map_id}",
+      { params: { path: { room_id: roomId, map_id: Number(id) } } }).then(({ data }) => data)))
+      .then((list) => { if (alive) setFloorMaps(list.filter((m): m is RoomMap => !!m)); });
+    return () => { alive = false; };
+  }, [view, otherFloors, roomId]);
+  const level = floorLevel(map);
+  const layers3d = useMemo(() => floorMaps.map((m) => ({
+    id: m.id, y: floorLevel(m) - level, width: m.width, height: m.height,
+    imageUrl: fog ? undefined : `/api/rooms/${roomId}/maps/${m.id}/image`,
+    walls: fog ? [] : m.walls as Segment[], volumes: fog ? [] : m.volumes ?? [],
+  })), [floorMaps, fog, level, roomId]); // pas `map` : il change à chaque pion déplacé, les textures se rechargeraient
   const fog3d = useMemo(() => fog ? { seen, explored: explored.map(parsePoints) } : null, [fog, seen, explored]);
   const walls3d = useMemo(() => map.walls as Segment[], [map.walls]);
   const drop3d = async (id: number, x3: number, y3: number) => {
@@ -455,9 +530,16 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
             title={grid ? "Cacher la grille" : "Afficher la grille"} onClick={toggleGrid}><Grid3x3 /></Button>
           <Button variant={measuring ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={measuring}
             aria-label="Mesurer" title="Glisser d'une case à une autre pour mesurer la distance (Échap pour arrêter)"
-            onClick={() => { setMeasuring((m) => !m); setRuler(null); setPlacing(null); }}>
+            onClick={() => { setMeasuring((m) => !m); setRuler(null); setPlacing(null); setDrawing(false); }}>
             <Ruler data-icon="inline-start" /><span className={label}>Mesurer</span>
           </Button>
+          {onVolumes && (
+            <Button variant={drawing ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={drawing}
+              aria-label="Volume" title="Dessiner des volumes (estrade, pilier, caisse) : ils bloquent la vue"
+              onClick={() => { setDrawing((d) => !d); setMeasuring(false); setRuler(null); setPlacing(null); }}>
+              <Boxes data-icon="inline-start" /><span className={label}>Volume</span>
+            </Button>
+          )}
         </>}
         {isGM && (
           <Button variant={playerView ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={playerView}
@@ -473,13 +555,23 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
           </Button>
         )}
       </div>
-      {(placingName || measuring) && (
-        <div className="flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-sm">
+      {(placingName || measuring || (drawing && view === "2d")) && (
+        <div className="flex flex-wrap items-center gap-1 rounded-md bg-muted px-2 py-1 text-sm">
           <span className="flex-1">
-            {placingName ? `Touche une case pour poser ${placingName}` : "Glisse d'une case à une autre pour mesurer"}
+            {placingName ? `Touche une case pour poser ${placingName}`
+              : measuring ? "Glisse d'une case à une autre pour mesurer"
+              : "Glisse pour dessiner un volume · touche un volume pour l'effacer"}
           </span>
+          {drawing && !placingName && !measuring && (
+            <label className="flex items-center gap-1 text-xs text-muted-foreground">
+              Hauteur
+              <Input type="number" min={0.5} max={50} step={0.5} value={volumeHeight} className="h-7 w-16"
+                onChange={(e) => setVolumeHeight(Math.min(Math.max(Number(e.target.value) || 1, 0.5), 50))} />
+              cases
+            </label>
+          )}
           <Button variant="ghost" size="icon-xs" className="pointer-coarse:size-8" aria-label="Annuler"
-            onClick={() => { setPlacing(null); setMeasuring(false); setRuler(null); }}><X /></Button>
+            onClick={() => { setPlacing(null); setMeasuring(false); setRuler(null); setDrawing(false); setSketch(null); }}><X /></Button>
         </div>
       )}
 
@@ -487,7 +579,8 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
         <Suspense fallback={<div className="flex h-[75svh] items-center justify-center rounded-lg border text-sm text-muted-foreground">
           Chargement de la 3D…</div>}>
           <MapScene3D imageUrl={`/api/rooms/${roomId}/maps/${map.id}/image`} width={W} height={H} walls={walls3d}
-            doors={map.doors} lights={map.lights} tokens={tokens3d} fog={fog3d} placing={placing !== null}
+            doors={map.doors} lights={map.lights} volumes={volumes3d} layers={layers3d} tokens={tokens3d} fog={fog3d}
+            placing={placing !== null}
             onDoor={isGM ? onDoor : undefined} onGround={ground3d} onDrop={drop3d} fill={full} />
         </Suspense>
       ) : (
@@ -495,8 +588,8 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
         full ? "min-h-0 flex-1" : "max-h-[75svh]")}>
         <svg ref={svg} width={W * cell} height={H * cell} viewBox={`0 0 ${W} ${H}`}
           className={cn("block touch-none select-none [-webkit-touch-callout:none]",
-            placing !== null || measuring ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing")}
-          onClick={click} onDoubleClick={(e) => { if (placing === null && !measuring) ping(toMap(e)); }}
+            placing !== null || measuring || drawing ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing")}
+          onClick={click} onDoubleClick={(e) => { if (placing === null && !measuring && !drawing) ping(toMap(e)); }}
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerCancel}
           onContextMenu={(e) => e.preventDefault()}>
           <image href={`/api/rooms/${roomId}/maps/${map.id}/image`} width={W} height={H} preserveAspectRatio="none" />
@@ -518,6 +611,21 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
                 stroke={d.closed ? "#b45309" : "#22c55e"} strokeDasharray={d.closed ? undefined : "0.2 0.15"} />
             </g>
           ))}
+          {/* Volumes : sous le brouillard, comme le reste du plan. */}
+          {(map.volumes ?? []).map((v, n) => (
+            <g key={n} pointerEvents="none">
+              <rect x={v.x} y={v.y} width={v.w} height={v.h} fill="rgba(148,163,184,0.4)" stroke="#e2e8f0" strokeWidth={px * 2} />
+              <text x={v.x + v.w / 2} y={v.y + v.h / 2} fontSize={px * 13} fontWeight={700} textAnchor="middle"
+                dominantBaseline="central" fill="white" stroke="black" strokeWidth={px * 3} paintOrder="stroke">
+                ↑{String(v.height).replace(".", ",")}</text>
+            </g>
+          ))}
+          {sketch && (
+            <rect x={Math.min(sketch.a[0], sketch.b[0])} y={Math.min(sketch.a[1], sketch.b[1])}
+              width={Math.abs(sketch.a[0] - sketch.b[0]) + 1} height={Math.abs(sketch.a[1] - sketch.b[1]) + 1}
+              fill="rgba(250,204,21,0.25)" stroke="#facc15" strokeWidth={px * 2} strokeDasharray={`${px * 6} ${px * 4}`}
+              pointerEvents="none" />
+          )}
           {fog && (
             <>
               <mask id={maskId}>
@@ -533,7 +641,7 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
             strokeWidth={px * 2} pointerEvents="none" />}
           {tokens.map((t) => {
             const i = byId.get(t.instance_id)!;
-            const movableToken = canMove(i) && !measuring;
+            const movableToken = canMove(i) && !measuring && !drawing;
             const lifted = touch && drag?.id === t.instance_id; // au doigt, le pion glissé passe au-dessus du doigt
             const s = tokenInfo(i, defs, secret);
             const ringsTop = RING_R + Math.max(s.rings.length - 1, 0) * RING_STEP + RING_STROKE;
@@ -627,7 +735,7 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
               <span key={i.id} className="inline-flex shrink-0 items-center">
                 <Button size="xs" className="pointer-coarse:h-9 pointer-coarse:px-3" variant={placing === i.id ? "default" : "outline"}
                   title={on ? "Déplacer : choisis puis touche une case" : "Poser sur la carte : choisis puis touche une case"}
-                  onClick={() => { setMeasuring(false); setRuler(null); setPlacing(placing === i.id ? null : i.id); }}>
+                  onClick={() => { setMeasuring(false); setRuler(null); setDrawing(false); setPlacing(placing === i.id ? null : i.id); }}>
                   <span className="size-2 rounded-full" style={{ background: COLORS[i.character.kind] }} />
                   {fullName(i)}{!on && " (hors carte)"}
                 </Button>
@@ -652,27 +760,90 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
 }
 
 /** MJ : la carte qu'il regarde (parmi toutes), la montrer aux joueurs ou non, la supprimer. */
-export function MapPicker({ maps, mapId, onPick, onShow, onDelete }: {
+/** Les cartes de la room rangées par bâtiment : chaque base, puis ses étages du plus bas au plus haut. */
+const byBuilding = (maps: MapSummary[]) => maps.filter((m) => !m.base_id).flatMap((b) =>
+  [b, ...maps.filter((m) => m.base_id === b.id).sort((x, y) => floorLevel(x) - floorLevel(y))]);
+
+/** La carte, sa base et les autres étages de cette base. */
+export const buildingOf = (maps: MapSummary[], mapId: number) => {
+  const m = maps.find((x) => x.id === mapId);
+  const baseId = m?.base_id ?? mapId;
+  return byBuilding(maps).filter((x) => x.id === baseId || x.base_id === baseId);
+};
+
+export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onFloor }: {
   maps: MapSummary[]; mapId: number; onPick: (id: number) => void; onShow: (active: boolean) => void; onDelete: () => void;
+  /** En faire un étage de `base` (null : carte seule), à `elevation` cases au-dessus. */
+  onFloor: (base: number | null, elevation: number) => void;
 }) {
-  const shown = maps.find((m) => m.id === mapId)?.active ?? false;
+  const current = maps.find((m) => m.id === mapId);
+  // Montrer un étage, c'est montrer son bâtiment : la base porte `active`.
+  const shown = maps.find((m) => m.id === (current?.base_id ?? mapId))?.active ?? false;
+  const hasFloors = maps.some((m) => m.base_id === mapId);
+  const bases = maps.filter((m) => !m.base_id && m.id !== mapId);
+  const [elevation, setElevation] = useState(String(current?.elevation ?? 0));
+  useEffect(() => setElevation(String(current?.elevation ?? 0)), [current?.elevation, mapId]);
+  const saveElevation = () => {
+    const value = Math.min(Math.max(Number(elevation.replace(",", ".")) || 0, -100), 100);
+    if (current?.base_id && value !== current.elevation) onFloor(current.base_id, value);
+  };
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Select value={String(mapId)} onValueChange={(v) => onPick(Number(v))}>
         <SelectTrigger className="min-w-48"><SelectValue /></SelectTrigger>
         <SelectContent>
-          {maps.map((m) => (
-            <SelectItem key={m.id} value={String(m.id)}>{m.name}{m.active && " · montrée aux joueurs"}</SelectItem>
+          {byBuilding(maps).map((m) => (
+            <SelectItem key={m.id} value={String(m.id)}>
+              {m.base_id ? "↳ " : ""}{m.name}{m.active && " · montrée aux joueurs"}
+            </SelectItem>
           ))}
         </SelectContent>
       </Select>
       <Button variant={shown ? "secondary" : "outline"} size="sm" onClick={() => onShow(!shown)}
-        title={shown ? "Les joueurs n'auront plus de carte" : "Elle remplace la carte que voient les joueurs"}>
+        title={shown ? "Les joueurs n'auront plus de carte" : "Elle remplace la carte que voient les joueurs (avec ses étages)"}>
         {shown ? <><EyeOff data-icon="inline-start" />Ne plus montrer</> : <><Eye data-icon="inline-start" />Montrer aux joueurs</>}
       </Button>
+      {/* Étages : poser cette carte sur une autre. Une carte qui a des étages reste une base. */}
+      {!hasFloors && bases.length > 0 && (
+        <Select value={String(current?.base_id ?? "")} onValueChange={(v) => {
+          const base = v === "none" ? null : Number(v);
+          // Nouvel étage : 2 cases au-dessus du plus haut du bâtiment, s'il n'avait pas déjà sa hauteur.
+          const top = Math.max(0, ...maps.filter((m) => m.base_id === base && m.id !== mapId).map(floorLevel));
+          onFloor(base, base === null ? 0 : current?.base_id ? current.elevation ?? 0 : top + 2);
+        }}>
+          <SelectTrigger size="sm" className="min-w-36" title="Poser cette carte sur une autre : un étage du même bâtiment">
+            <Layers />{current?.base_id ? <SelectValue /> : <span>Carte seule</span>}
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">Carte seule</SelectItem>
+            {bases.map((b) => <SelectItem key={b.id} value={String(b.id)}>Étage de {b.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      )}
+      {current?.base_id && (
+        <label className="flex items-center gap-1 text-sm text-muted-foreground" title="Hauteur au-dessus de la base (négatif : sous-sol)">
+          à
+          <Input inputMode="decimal" value={elevation} className="h-8 w-16" onChange={(e) => setElevation(e.target.value)}
+            onBlur={saveElevation} onKeyDown={(e) => { if (e.key === "Enter") saveElevation(); }} />
+          cases
+        </label>
+      )}
       <Button variant="ghost" size="icon-sm" aria-label="Supprimer la carte" title="Supprimer la carte" onClick={onDelete}>
         <Trash2 />
       </Button>
+    </div>
+  );
+}
+
+/** Étages du bâtiment, du plus haut au plus bas : on passe de l'un à l'autre (pour y poser son pion, par exemple). */
+export function FloorTabs({ floors, mapId, onPick }: { floors: MapSummary[]; mapId: number; onPick: (id: number) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Étages">
+      <Layers className="size-4 text-muted-foreground" aria-hidden />
+      {[...floors].reverse().map((f) => (
+        <Button key={f.id} role="tab" aria-selected={f.id === mapId} size="xs" className="pointer-coarse:h-9"
+          variant={f.id === mapId ? "secondary" : "ghost"} onClick={() => onPick(f.id)}>{f.name}</Button>
+      ))}
     </div>
   );
 }

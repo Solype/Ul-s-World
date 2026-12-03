@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { clone as cloneModel } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { insidePolygon, type Point, type Segment } from "@/lib/vision";
 
 /** Un pion tel que la vue 2D le dessinerait : déjà filtré (vue des joueurs) et à sa place de glisser. */
@@ -10,7 +12,14 @@ export type Token3D = {
   bars: { color: string; ratio: number }[];
   /** Pastilles de statut, au-dessus du nom. */
   dots: { color: string; hidden: boolean }[];
+  /** Pion 3D téléversé (.glb) à la place de la figurine ; absent : figurine de couleur. */
+  model?: string;
 };
+/** Bloc dessiné par le MJ, en cases. */
+export type Volume3D = { x: number; y: number; w: number; h: number; height: number };
+/** Autre étage du bâtiment, `y` cases au-dessus (ou au-dessous) de celui qu'on regarde. Sans `imageUrl` (brouillard
+ * des joueurs) : une simple dalle, pour ne rien révéler du plan. */
+export type Layer3D = { id: number; y: number; width: number; height: number; imageUrl?: string; walls: Segment[]; volumes: Volume3D[] };
 export type Door3D = { id: number; a: number[]; b: number[]; closed: boolean };
 /** Torche, brasero... du fichier Universal VTT. `range` en cases, `color` en « #rrggbb ». */
 export type Light3D = { x: number; y: number; range: number; intensity: number; color: string };
@@ -22,6 +31,9 @@ type Props = {
   walls: Segment[];
   doors: Door3D[];
   lights: Light3D[];
+  volumes: Volume3D[];
+  /** Les autres étages du bâtiment, translucides. */
+  layers: Layer3D[];
   tokens: Token3D[];
   /** Brouillard : null = tout voir (MJ). Sinon ce que voient les PJ et ce qu'ils ont déjà vu. */
   fog: { seen: Point[][]; explored: Point[][] } | null;
@@ -73,8 +85,10 @@ export default function MapScene3D(props: Props) {
     }
   }, [props.imageUrl, props.width, props.height]); // le reste passe par `latest`
 
-  const { walls, doors, lights, tokens, fog, placing } = props;
+  const { walls, doors, lights, volumes, layers, tokens, fog, placing } = props;
   useEffect(() => { scene.current?.setWalls(walls, doors, fog); }, [walls, doors, fog]);
+  useEffect(() => { scene.current?.setVolumes(volumes, fog); }, [volumes, fog]);
+  useEffect(() => { scene.current?.setLayers(layers); }, [layers]);
   useEffect(() => { scene.current?.setLights(lights, fog); }, [lights, fog]);
   useEffect(() => { scene.current?.setTokens(tokens); }, [tokens]);
   useEffect(() => { scene.current?.setFog(fog); }, [fog]);
@@ -91,6 +105,8 @@ export default function MapScene3D(props: Props) {
 
 type Scene = {
   setWalls: (walls: Segment[], doors: Door3D[], fog: Props["fog"]) => void;
+  setVolumes: (volumes: Volume3D[], fog: Props["fog"]) => void;
+  setLayers: (layers: Layer3D[]) => void;
   setLights: (lights: Light3D[], fog: Props["fog"]) => void;
   setTokens: (tokens: Token3D[]) => void;
   setFog: (fog: Props["fog"]) => void;
@@ -169,7 +185,9 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   const doorGroup = new THREE.Group();
   const tokenGroup = new THREE.Group();
   const lightGroup = new THREE.Group();
-  scene.add(doorGroup, tokenGroup, lightGroup);
+  const volumeGroup = new THREE.Group();
+  const layerGroup = new THREE.Group();
+  scene.add(doorGroup, tokenGroup, lightGroup, volumeGroup, layerGroup);
   const flame = keep(new THREE.SphereGeometry(0.09, 12, 8));
 
   /** Mur ou porte, de (x1, y1) à (x2, y2) sur la carte. */
@@ -194,20 +212,71 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     return "hidden";
   };
 
+  const release = (c: THREE.Object3D) => {
+    if (c.userData.shared) return; // pion 3D tiré du cache : ses géométries et textures servent encore
+    if (c instanceof THREE.Light || c instanceof THREE.InstancedMesh) c.dispose();
+    if (c instanceof THREE.Mesh || c instanceof THREE.Sprite) {
+      if (c.geometry !== box && c.geometry !== flame) c.geometry.dispose();
+      const m = c.material as THREE.Material & { map?: THREE.Texture | null };
+      m.map?.dispose();
+      m.dispose();
+    }
+    c.children.forEach(release);
+  };
   const clear = (g: THREE.Group) => {
     for (const o of [...g.children]) {
       g.remove(o);
-      o.traverse((c) => {
-        if (c instanceof THREE.Light) c.dispose();
-        if (c instanceof THREE.Mesh || c instanceof THREE.Sprite) {
-          if (c.geometry !== box && c.geometry !== flame) c.geometry.dispose();
-          const m = c.material as THREE.Material & { map?: THREE.Texture | null };
-          m.map?.dispose();
-          m.dispose();
-        }
-      });
+      release(o);
     }
   };
+
+  /** Un volume : un bloc de pierre. Sous le brouillard, comme un mur : seulement si un de ses côtés a été vu. */
+  const volumeMesh = (v: Volume3D, material: THREE.Material, lift = 0) => {
+    const mesh = new THREE.Mesh(box, material);
+    mesh.position.set(v.x + v.w / 2, lift + v.height / 2, v.y + v.h / 2);
+    mesh.scale.set(v.w, v.height, v.h);
+    return mesh;
+  };
+  function setVolumes(volumes: Volume3D[], fog: Props["fog"]) {
+    clear(volumeGroup);
+    for (const v of volumes) {
+      const x2 = v.x + v.w, y2 = v.y + v.h;
+      const states = ([[v.x, v.y, x2, v.y], [x2, v.y, x2, y2], [x2, y2, v.x, y2], [v.x, y2, v.x, v.y]] as Segment[])
+        .map((s) => wallState(s, fog));
+      if (states.every((s) => s === "hidden")) continue;
+      const mesh = volumeMesh(v, new THREE.MeshLambertMaterial({ color: states.includes("seen") ? "#9a8f80" : "#4a453f" }));
+      mesh.castShadow = mesh.receiveShadow = true;
+      volumeGroup.add(mesh);
+    }
+    render();
+  }
+
+  /** Les autres étages : leur sol (ou une dalle sombre), leurs murs et volumes, translucides. Au-dessus plus
+   * effacés, pour voir l'étage courant à travers ; on ne les touche pas (pas de rayon sur ce groupe). */
+  function setLayers(layers: Layer3D[]) {
+    clear(layerGroup);
+    for (const l of layers) {
+      const opacity = l.y > 0 ? 0.22 : 0.55;
+      const ghost = () => new THREE.MeshLambertMaterial({ color: "#8b8276", transparent: true, opacity, depthWrite: false });
+      const floorMaterial = new THREE.MeshLambertMaterial({ color: l.imageUrl ? "#ffffff" : "#1f2937", transparent: true,
+        opacity, depthWrite: false, side: THREE.DoubleSide });
+      if (l.imageUrl) {
+        floorMaterial.map = new THREE.TextureLoader().load(l.imageUrl, () => render());
+        floorMaterial.map.colorSpace = THREE.SRGBColorSpace;
+      }
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(l.width, l.height), floorMaterial);
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.set(l.width / 2, l.y, l.height / 2);
+      layerGroup.add(floor);
+      if (l.walls.length) {
+        const walls = new THREE.InstancedMesh(box, ghost(), l.walls.length);
+        l.walls.forEach((s, i) => walls.setMatrixAt(i, segmentMatrix(...s, WALL_H, WALL_T, l.y)));
+        layerGroup.add(walls);
+      }
+      for (const v of l.volumes) layerGroup.add(volumeMesh(v, ghost(), l.y));
+    }
+    render();
+  }
 
   function setWalls(walls: Segment[], doors: Door3D[], fog: Props["fog"]) {
     if (wallMesh) { scene.remove(wallMesh); wallMesh.dispose(); }
@@ -273,14 +342,24 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
       const material = () => new THREE.MeshLambertMaterial({ color: t.color, transparent: t.hidden, opacity: t.hidden ? 0.5 : 1 });
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.42, 0.1, 32), material());
       base.position.y = 0.05;
-      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.35, 6, 16), material());
-      body.position.y = 0.1 + 0.2 + 0.175;
+      // Le pion 3D du joueur s'il est chargé, sinon la figurine de couleur (le temps du chargement, ou s'il est illisible).
+      const model = t.model ? models.get(t.model) : undefined;
+      let body: THREE.Object3D;
+      if (model) {
+        body = cloneModel(model);
+        body.userData.shared = true;
+      } else {
+        body = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.35, 6, 16), material());
+        body.position.y = 0.1 + 0.2 + 0.175;
+        body.castShadow = true;
+      }
+      if (t.model && !models.has(t.model)) void loadModel(t.model).then(() => { if (!disposed) setTokens(props.current.tokens); });
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.41, 0.03, 8, 40),
         new THREE.MeshBasicMaterial({ color: "#ffffff" }));
       ring.rotation.x = -Math.PI / 2;
       ring.position.y = 0.1;
       ring.name = "ring";
-      for (const m of [base, body]) m.castShadow = true;
+      base.castShadow = true;
       if (dragging?.id === t.id) ring.material.color.set("#facc15");
       g.add(base, body, ring, labelSprite(t));
       tokenGroup.add(g);
@@ -423,9 +502,11 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   controls.addEventListener("change", render);
   resize();
 
+  let disposed = false;
   return {
-    setWalls, setLights, setTokens, setFog,
+    setWalls, setVolumes, setLayers, setLights, setTokens, setFog,
     dispose() {
+      disposed = true;
       cancelAnimationFrame(frame);
       observer.disconnect();
       controls.dispose();
@@ -437,12 +518,43 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
       clear(tokenGroup);
       clear(doorGroup);
       clear(lightGroup);
+      clear(volumeGroup);
+      clear(layerGroup);
       wallMesh?.dispose();
       disposables.forEach((d) => d.dispose());
       renderer.dispose();
       canvas.remove();
     },
   };
+}
+
+/** Pions 3D chargés, partagés par toutes les scènes de la page ; null : fichier illisible (on garde la figurine).
+ * shortcut: jamais vidé (un modèle par personnage, 8 Mo au plus) ; à vider si on en change souvent en jeu. */
+const models = new Map<string, THREE.Object3D | null>();
+const loading = new Map<string, Promise<void>>();
+
+function loadModel(url: string): Promise<void> {
+  let pending = loading.get(url);
+  if (!pending) {
+    pending = new GLTFLoader().loadAsync(url).then((gltf) => { models.set(url, fitModel(gltf.scene)); },
+      () => { models.set(url, null); });
+    loading.set(url, pending);
+  }
+  return pending;
+}
+
+/** Ramène le modèle à la taille d'une figurine : 0,9 case de haut au plus, 0,75 de large, posé sur le socle. */
+function fitModel(model: THREE.Object3D) {
+  const bounds = new THREE.Box3().setFromObject(model);
+  const size = bounds.getSize(new THREE.Vector3());
+  model.scale.multiplyScalar(Math.min(0.9 / (size.y || 1), 0.75 / (Math.max(size.x, size.z) || 1)));
+  bounds.setFromObject(model);
+  const center = bounds.getCenter(new THREE.Vector3());
+  model.position.x -= center.x;
+  model.position.z -= center.z;
+  model.position.y += 0.1 - bounds.min.y;
+  model.traverse((c) => { if (c instanceof THREE.Mesh) c.castShadow = true; });
+  return model;
 }
 
 /** Au-dessus du pion, toujours face à la caméra : pastilles de statut, nom court, puis une barre de vie par moniteur. */
@@ -483,7 +595,7 @@ function labelSprite({ label, hidden, bars, dots }: Token3D) {
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false, transparent: true, opacity: hidden ? 0.6 : 1 }));
   // Même échelle qu'avant (128 px = 0,9 case), bas du dessin juste au-dessus de la tête.
   sprite.scale.set(0.9, (0.9 * canvas.height) / W, 1);
-  sprite.position.y = 0.83 + sprite.scale.y / 2;
+  sprite.position.y = 1 + sprite.scale.y / 2;
   sprite.renderOrder = 2;
   return sprite;
 }
