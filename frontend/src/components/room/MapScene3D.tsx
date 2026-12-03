@@ -4,7 +4,13 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { insidePolygon, type Point, type Segment } from "@/lib/vision";
 
 /** Un pion tel que la vue 2D le dessinerait : déjà filtré (vue des joueurs) et à sa place de glisser. */
-export type Token3D = { id: number; x: number; y: number; color: string; label: string; hidden: boolean; movable: boolean };
+export type Token3D = {
+  id: number; x: number; y: number; color: string; label: string; hidden: boolean; movable: boolean;
+  /** Barres de vie au-dessus du pion, de haut en bas : couleur « #rrggbb » et part remplie (0 à 1). */
+  bars: { color: string; ratio: number }[];
+  /** Pastilles de statut, au-dessus du nom. */
+  dots: { color: string; hidden: boolean }[];
+};
 export type Door3D = { id: number; a: number[]; b: number[]; closed: boolean };
 /** Torche, brasero... du fichier Universal VTT. `range` en cases, `color` en « #rrggbb ». */
 export type Light3D = { x: number; y: number; range: number; intensity: number; color: string };
@@ -276,7 +282,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
       ring.name = "ring";
       for (const m of [base, body]) m.castShadow = true;
       if (dragging?.id === t.id) ring.material.color.set("#facc15");
-      g.add(base, body, ring, labelSprite(t.label, t.hidden));
+      g.add(base, body, ring, labelSprite(t));
       tokenGroup.add(g);
     }
     render();
@@ -439,25 +445,45 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   };
 }
 
-/** Nom court au-dessus du pion, toujours face à la caméra. */
-function labelSprite(text: string, hidden: boolean) {
+/** Au-dessus du pion, toujours face à la caméra : pastilles de statut, nom court, puis une barre de vie par moniteur. */
+function labelSprite({ label, hidden, bars, dots }: Token3D) {
+  const W = 128, DOTS = dots.length ? 20 : 0, NAME = 52, BAR = 9, GAP = 3;
   const canvas = document.createElement("canvas");
-  canvas.width = 128;
-  canvas.height = 64;
+  canvas.width = W;
+  canvas.height = DOTS + NAME + bars.length * (BAR + GAP);
   const ctx = canvas.getContext("2d")!;
+  dots.forEach((d, n) => {
+    ctx.beginPath();
+    ctx.arc(W / 2 + (n - (dots.length - 1) / 2) * 18, DOTS / 2, 7, 0, Math.PI * 2);
+    ctx.fillStyle = d.color;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#000";
+    ctx.setLineDash(d.hidden ? [3, 2] : []); // pointillé : caché aux joueurs
+    ctx.stroke();
+  });
+  ctx.setLineDash([]);
   ctx.font = "bold 36px system-ui, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineWidth = 8;
   ctx.strokeStyle = "rgba(0,0,0,0.85)";
-  ctx.strokeText(text, 64, 32);
+  ctx.strokeText(label, W / 2, DOTS + NAME / 2);
   ctx.fillStyle = "#fff";
-  ctx.fillText(text, 64, 32);
+  ctx.fillText(label, W / 2, DOTS + NAME / 2);
+  bars.forEach((b, n) => {
+    const y = DOTS + NAME + n * (BAR + GAP), x = 14, w = W - 28;
+    ctx.fillStyle = "rgba(0,0,0,0.75)";
+    ctx.fillRect(x - 2, y - 2, w + 4, BAR + 4);
+    ctx.fillStyle = b.color;
+    ctx.fillRect(x, y, w * b.ratio, BAR);
+  });
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false, transparent: true, opacity: hidden ? 0.6 : 1 }));
-  sprite.scale.set(0.9, 0.45, 1);
-  sprite.position.y = 1.05;
+  // Même échelle qu'avant (128 px = 0,9 case), bas du dessin juste au-dessus de la tête.
+  sprite.scale.set(0.9, (0.9 * canvas.height) / W, 1);
+  sprite.position.y = 0.83 + sprite.scale.y / 2;
   sprite.renderOrder = 2;
   return sprite;
 }

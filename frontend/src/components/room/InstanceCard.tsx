@@ -13,12 +13,13 @@ import { cn } from "@/lib/utils";
 import DamagePopover, { type DamageInput } from "./DamagePopover";
 import StatusTags, { COLORS, type StatusActions, type StatusSuggestion } from "./StatusTags";
 
-/** Couleur de chaque moniteur de condition (clés : rules/monitors.py MONITORS), de l'anneau extérieur vers le centre. */
-export const RING_COLORS: Record<string, { stroke: string; glow: string; dot: string }> = {
-  physique: { stroke: "stroke-red-500", glow: "drop-shadow-[0_0_3px_var(--color-red-500)]", dot: "bg-red-500" },
-  mental: { stroke: "stroke-violet-500", glow: "drop-shadow-[0_0_3px_var(--color-violet-500)]", dot: "bg-violet-500" },
-  pathologique: { stroke: "stroke-emerald-500", glow: "drop-shadow-[0_0_3px_var(--color-emerald-500)]", dot: "bg-emerald-500" },
-  endurance: { stroke: "stroke-amber-400", glow: "drop-shadow-[0_0_3px_var(--color-amber-400)]", dot: "bg-amber-400" },
+/** Couleur de chaque moniteur de condition (clés : rules/monitors.py MONITORS), de l'anneau extérieur vers le centre.
+ * `hex` : la même, pour les barres de la carte 3D (dessinées dans un canvas). */
+export const RING_COLORS: Record<string, { stroke: string; glow: string; dot: string; hex: string }> = {
+  physique: { stroke: "stroke-red-500", glow: "drop-shadow-[0_0_3px_var(--color-red-500)]", dot: "bg-red-500", hex: "#ef4444" },
+  mental: { stroke: "stroke-violet-500", glow: "drop-shadow-[0_0_3px_var(--color-violet-500)]", dot: "bg-violet-500", hex: "#8b5cf6" },
+  pathologique: { stroke: "stroke-emerald-500", glow: "drop-shadow-[0_0_3px_var(--color-emerald-500)]", dot: "bg-emerald-500", hex: "#10b981" },
+  endurance: { stroke: "stroke-amber-400", glow: "drop-shadow-[0_0_3px_var(--color-amber-400)]", dot: "bg-amber-400", hex: "#fbbf24" },
 };
 const DEFAULT_RING = { stroke: "stroke-primary", glow: "", dot: "bg-primary" };
 

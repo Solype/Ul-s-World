@@ -14,16 +14,16 @@ type Status = NonNullable<Instance["statuses"]>[number];
 export type StatusColor = components["schemas"]["StatusColor"];
 export type StatusSuggestion = { label: string; color: StatusColor };
 
-/** Palette des statuts (noms : schemas.StatusColor). Badge : fond pâle en clair, foncé en sombre. `fill` : pastille SVG de la carte. */
-export const COLORS: Record<StatusColor, { label: string; badge: string; swatch: string; fill: string }> = {
-  neutre: { label: "Neutre", badge: "bg-secondary text-secondary-foreground border-border", swatch: "bg-muted-foreground/40", fill: "fill-slate-400" },
-  rouge: { label: "Rouge", badge: "bg-red-100 text-red-800 border-red-300 dark:bg-red-950 dark:text-red-200 dark:border-red-800", swatch: "bg-red-500", fill: "fill-red-500" },
-  orange: { label: "Orange", badge: "bg-orange-100 text-orange-800 border-orange-300 dark:bg-orange-950 dark:text-orange-200 dark:border-orange-800", swatch: "bg-orange-500", fill: "fill-orange-500" },
-  jaune: { label: "Jaune", badge: "bg-yellow-100 text-yellow-900 border-yellow-300 dark:bg-yellow-950 dark:text-yellow-200 dark:border-yellow-800", swatch: "bg-yellow-400", fill: "fill-yellow-400" },
-  vert: { label: "Vert", badge: "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-200 dark:border-emerald-800", swatch: "bg-emerald-500", fill: "fill-emerald-500" },
-  bleu: { label: "Bleu", badge: "bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950 dark:text-sky-200 dark:border-sky-800", swatch: "bg-sky-500", fill: "fill-sky-500" },
-  violet: { label: "Violet", badge: "bg-violet-100 text-violet-800 border-violet-300 dark:bg-violet-950 dark:text-violet-200 dark:border-violet-800", swatch: "bg-violet-500", fill: "fill-violet-500" },
-  rose: { label: "Rose", badge: "bg-pink-100 text-pink-800 border-pink-300 dark:bg-pink-950 dark:text-pink-200 dark:border-pink-800", swatch: "bg-pink-500", fill: "fill-pink-500" },
+/** Palette des statuts (noms : schemas.StatusColor). Badge : fond pâle en clair, foncé en sombre. `fill` : pastille SVG de la carte, `hex` : la même en 3D. */
+export const COLORS: Record<StatusColor, { label: string; badge: string; swatch: string; fill: string; hex: string }> = {
+  neutre: { label: "Neutre", badge: "bg-secondary text-secondary-foreground border-border", swatch: "bg-muted-foreground/40", fill: "fill-slate-400", hex: "#94a3b8" },
+  rouge: { label: "Rouge", badge: "bg-red-100 text-red-800 border-red-300 dark:bg-red-950 dark:text-red-200 dark:border-red-800", swatch: "bg-red-500", fill: "fill-red-500", hex: "#ef4444" },
+  orange: { label: "Orange", badge: "bg-orange-100 text-orange-800 border-orange-300 dark:bg-orange-950 dark:text-orange-200 dark:border-orange-800", swatch: "bg-orange-500", fill: "fill-orange-500", hex: "#f97316" },
+  jaune: { label: "Jaune", badge: "bg-yellow-100 text-yellow-900 border-yellow-300 dark:bg-yellow-950 dark:text-yellow-200 dark:border-yellow-800", swatch: "bg-yellow-400", fill: "fill-yellow-400", hex: "#facc15" },
+  vert: { label: "Vert", badge: "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-200 dark:border-emerald-800", swatch: "bg-emerald-500", fill: "fill-emerald-500", hex: "#10b981" },
+  bleu: { label: "Bleu", badge: "bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950 dark:text-sky-200 dark:border-sky-800", swatch: "bg-sky-500", fill: "fill-sky-500", hex: "#0ea5e9" },
+  violet: { label: "Violet", badge: "bg-violet-100 text-violet-800 border-violet-300 dark:bg-violet-950 dark:text-violet-200 dark:border-violet-800", swatch: "bg-violet-500", fill: "fill-violet-500", hex: "#8b5cf6" },
+  rose: { label: "Rose", badge: "bg-pink-100 text-pink-800 border-pink-300 dark:bg-pink-950 dark:text-pink-200 dark:border-pink-800", swatch: "bg-pink-500", fill: "fill-pink-500", hex: "#ec4899" },
 };
 const COLOR_KEYS = Object.keys(COLORS) as StatusColor[];
 

@@ -392,9 +392,17 @@ export default function MapView({ roomId, map, instances, isGM, canMove, onMove,
   const tokenKey = tokens.map((t) => `${t.instance_id}:${t.x}:${t.y}`).join(";");
   const tokens3d = useMemo(() => tokens.map((t) => {
     const i = byId.get(t.instance_id)!;
-    return { id: t.instance_id, x: t.x, y: t.y, color: COLORS[i.character.kind], label: tokenLabel(i),
-      hidden: i.visibility === "cache", movable: canMove(i) };
-  }), [tokenKey, byId]); // `tokens` est un nouveau tableau à chaque rendu : la clé dit s'il a vraiment changé
+    const s = tokenInfo(i, defs, secret);
+    return { id: t.instance_id, x: t.x, y: t.y, color: COLORS[i.character.kind],
+      label: s.broken ? `☠ ${tokenLabel(i)}` : tokenLabel(i), hidden: i.visibility === "cache", movable: canMove(i),
+      // Barres de vie : les moniteurs de condition, puis le mana (rouge s'il est négatif).
+      bars: [...s.rings, ...(s.mana ? [s.mana] : [])].filter((g) => g.max > 0).map((g) => ({
+        color: g.key === "mana" ? (g.current < 0 ? "#ef4444" : "#38bdf8") : RING_COLORS[g.key]?.hex ?? "#a1a1aa",
+        ratio: Math.min(1, Math.abs(g.current) / g.max),
+      })),
+      dots: s.statuses.slice(0, MAX_DOTS).map((st) => ({ color: STATUS_COLORS[st.color ?? "neutre"].hex, hidden: !!st.hidden })) };
+  }), [tokenKey, byId, defs, secret]); // `tokens` est un nouveau tableau à chaque rendu : la clé dit s'il a vraiment changé
+  // byId change avec les instances : moniteurs et statuts à jour.
   const fog3d = useMemo(() => fog ? { seen, explored: explored.map(parsePoints) } : null, [fog, seen, explored]);
   const walls3d = useMemo(() => map.walls as Segment[], [map.walls]);
   const drop3d = async (id: number, x3: number, y3: number) => {
