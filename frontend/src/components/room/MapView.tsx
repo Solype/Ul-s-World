@@ -1,16 +1,18 @@
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Boxes, ChevronsDown, ChevronsUp, Eye, EyeOff, Grid3x3, Image as ImageIcon, Layers,
-  LocateFixed, Map as MapIcon, Maximize, Maximize2, Minimize, RotateCcw, RotateCw, Ruler, SquareDashed, Trash2, Upload,
-  X, ZoomIn, ZoomOut,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Boxes, ChevronsDown, ChevronsUp, CircleHelp, Eye, EyeOff, Grid3x3,
+  Image as ImageIcon, Layers, LocateFixed, Map as MapIcon, Maximize, Maximize2, Minimize, RotateCcw, RotateCw, Ruler, Settings2,
+  SquareDashed, Trash2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import {
   lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
-  type MouseEvent, type PointerEvent,
+  type ComponentProps, type MouseEvent, type PointerEvent,
 } from "react";
 import { api, type CharacterKind, type Instance, type MapHole, type MapSummary, type MapToken, type MapUpdate,
   type MapVolume, type MonitorDef, type RoomMap } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Separator } from "@/components/ui/separator";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { insidePolygon, visibilityPolygon, type Point, type Segment } from "@/lib/vision";
@@ -112,7 +114,6 @@ const tokenInfo = (i: Instance, defs: Record<string, MonitorDef> | undefined, se
 const MapScene3D = lazy(() => import("./MapScene3D"));
 const VIEW_KEY = "newmannheim.map-view";
 const GRID_KEY = "newmannheim.map-grid";
-const CAM_KEY = "newmannheim.map-camera";
 const IMAGE_KEY = "newmannheim.map-image";
 const EXPLODED_KEY = "newmannheim.map-exploded";
 const exploredKey = (roomId: number, mapId: number) => `newmannheim.explored.${roomId}.${mapId}`;
@@ -168,29 +169,20 @@ export default function MapView({
   const toggleView = () => setView((v) => { const next = v === "3d" ? "2d" : "3d"; save(VIEW_KEY, next); return next; });
   const toggleGrid = () => setGrid((g) => { save(GRID_KEY, g ? "0" : "1"); return !g; });
   const [full, setFull] = useState(false); // plein écran (dans la page : l'app Android n'a pas l'API Fullscreen)
-  // Vue 3D : caméra guidée, image ou plan, étages éclatés ; retenus par le navigateur (on change d'étage = nouvelle vue).
-  const [cam, setCam] = useState(() => {
-    const [top, quarter] = (load(CAM_KEY) ?? "0,0").split(",").map(Number);
-    return { top: top === 1, quarter: quarter || 0, recenter: 0 };
-  });
-  useEffect(() => save(CAM_KEY, `${cam.top ? 1 : 0},${cam.quarter}`), [cam.top, cam.quarter]);
-  const turn = (by: number) => setCam((c) => ({ ...c, quarter: (((c.quarter + by) % 4) + 4) % 4 }));
-  const [showImage, setShowImage] = useState(() => load(IMAGE_KEY) === "1");
+  // Vue 3D : image ou plan, étages éclatés ; retenus par le navigateur (on change d'étage = nouvelle vue).
+  const [recenter, setRecenter] = useState(0);
+  const [showImage, setShowImage] = useState(() => load(IMAGE_KEY) !== "0");
   const toggleImage = () => setShowImage((s) => { save(IMAGE_KEY, s ? "0" : "1"); return !s; });
   const [exploded, setExploded] = useState(() => load(EXPLODED_KEY) === "1");
   const toggleExploded = () => setExploded((s) => { save(EXPLODED_KEY, s ? "0" : "1"); return !s; });
   const [measure3d, setMeasure3d] = useState<Measure3D | null>(null);
-  // Clavier, en 3D : Q / E tournent la vue, T bascule dessus / perspective, R recentre (pas pendant une saisie).
+  // Clavier, en 3D : R recentre (pas pendant une saisie).
   useEffect(() => {
     if (view !== "3d") return;
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
       if (e.ctrlKey || e.metaKey || e.altKey || el.closest("input, textarea, select, [contenteditable=true]")) return;
-      const k = e.key.toLowerCase();
-      if (k === "q") turn(-1);
-      else if (k === "e") turn(1);
-      else if (k === "t") setCam((c) => ({ ...c, top: !c.top }));
-      else if (k === "r") setCam((c) => ({ ...c, recenter: c.recenter + 1 }));
+      if (e.key.toLowerCase() === "r") setRecenter((n) => n + 1);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -257,9 +249,7 @@ export default function MapView({
   const fit = () => {
     const b = box.current;
     if (!b) return;
-    // Plein écran : la boîte a sa hauteur. Sinon elle fait au plus 75 % de l'écran : la carte entière y tient.
-    const h = full ? b.clientHeight : Math.min(window.innerHeight * 0.75, window.visualViewport?.height ?? Infinity) - 2;
-    setCell(clampCell(Math.min(b.clientWidth / map.width, h / map.height)));
+    setCell(clampCell(Math.min(b.clientWidth / map.width, b.clientHeight / map.height)));
     b.scrollTo(0, 0);
   };
 
@@ -558,144 +548,50 @@ export default function MapView({
 
   const rulerText = ruler && measureText(Math.abs(ruler.b[0] - ruler.a[0]), Math.abs(ruler.b[1] - ruler.a[1]), 0);
   const measure3dText = measure3d && measureText(measure3d.dx, measure3d.dz, measure3d.dy);
-
-  // Au doigt : boutons plus grands (cible d'au moins 36 px) ; sur petit écran, icônes seules.
-  const tool = "pointer-coarse:size-9";
-  const label = "max-sm:sr-only";
   const dragCell = drag && { x: Math.floor(Math.min(Math.max(drag.x, 0), W - 0.01)), y: Math.floor(Math.min(Math.max(drag.y, 0), H - 0.01)) };
   const infoToken = info !== null ? tokens.find((t) => t.instance_id === info) : undefined;
-  const info3d = infoToken && (() => {
+  const infoLines = infoToken && (() => {
     const i = byId.get(infoToken.instance_id)!;
     return [`${fullName(i)}${i.visibility === "cache" ? " (caché)" : ""}`, ...tokenInfo(i, defs, secret).lines];
   })();
+  /** Un seul mode à la fois : poser, mesurer ou dessiner. */
+  const stopModes = () => {
+    setPlacing(null); setMeasuring(false); setRuler(null); setMeasure3d(null); setDrawing(null); setSketch(null);
+  };
+  const draw = (kind: "volume" | "hole") => { const on = drawing !== kind; stopModes(); if (on) setDrawing(kind); };
+  const hint = placingName ? `Touche une case pour poser ${placingName}`
+    : measuring && view === "3d" ? measure3dText ?? "Glisse d'un point à un autre : sol, haut d'un volume, autre étage"
+    : measuring ? "Glisse d'une case à une autre pour mesurer"
+    : drawing && view === "2d" ? `Glisse pour dessiner ${drawing === "hole" ? "un trou" : "un volume"} · touche-le pour l'effacer`
+    : null;
+  // Étages du bâtiment, du plus haut au plus bas, comme les boutons d'un ascenseur.
+  const floorList = floors && floors.length > 1 ? [...floors].reverse() : [];
+  const help = view === "3d"
+    ? [touch ? "Un doigt : tourner · deux doigts : déplacer · pincer : zoomer" : "Clic gauche : tourner · clic droit : déplacer · molette : zoomer",
+      "R : revoir toute la carte"]
+    : [touch ? "Glisser : défiler · pincer : zoomer" : "Glisser le fond : défiler · molette : zoomer"];
+  help.push("Glisser un pion pour le déplacer, le toucher pour ses infos");
+  if (onPing) help.push(touch ? "Appui long : montrer un endroit aux autres" : "Double-clic : montrer un endroit aux autres");
 
   return (
     <div className={cn("flex flex-col gap-2",
       full && "fixed inset-0 z-50 bg-background p-2 pt-[max(env(safe-area-inset-top),0.5rem)] pb-[max(env(safe-area-inset-bottom),0.5rem)]")}>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Button variant="outline" size="sm" className="pointer-coarse:h-9" onClick={toggleView}
-          title={view === "3d" ? "Revenir à la carte à plat" : "Carte en relief : glisser pour déplacer, pincer ou molette pour zoomer"}>
-          {view === "3d" ? <><MapIcon data-icon="inline-start" />2D</> : <><Box data-icon="inline-start" />3D</>}
-        </Button>
-        <Button variant={full ? "secondary" : "outline"} size="icon-sm" className={tool} aria-pressed={full}
-          aria-label={full ? "Quitter le plein écran" : "Plein écran"} title={full ? "Quitter le plein écran" : "Plein écran"}
-          onClick={() => setFull((f) => !f)}>{full ? <Minimize /> : <Maximize />}</Button>
-        {view === "2d" && <>
-          <Button variant="outline" size="icon-sm" className={tool} aria-label="Mon perso" title="Centrer sur mon perso (encore : le suivant)"
-            disabled={!placed.some((t) => byId.get(t.instance_id)!.character.kind === "pj")} onClick={locate}><LocateFixed /></Button>
-          <Button variant="outline" size="icon-sm" className={tool} aria-label="Zoom arrière" title="Zoom arrière (ou molette, ou pincer)"
-            onClick={() => zoomCenter(1 / 1.25)}><ZoomOut /></Button>
-          <Button variant="outline" size="icon-sm" className={tool} aria-label="Zoom avant" title="Zoom avant (ou molette, ou pincer)"
-            onClick={() => zoomCenter(1.25)}><ZoomIn /></Button>
-          <Button variant="outline" size="icon-sm" className={tool} aria-label="Voir toute la carte" title="Voir toute la carte" onClick={fit}>
-            <Maximize2 />
-          </Button>
-          <Button variant={grid ? "secondary" : "ghost"} size="icon-sm" className={tool} aria-label="Grille" aria-pressed={grid}
-            title={grid ? "Cacher la grille" : "Afficher la grille"} onClick={toggleGrid}><Grid3x3 /></Button>
-        </>}
-        {view === "3d" && <>
-          {/* Caméra guidée : de dessus ou en perspective, par quarts de tour (Q / E au clavier). */}
-          <Button variant="outline" size="sm" className="pointer-coarse:h-9" aria-label={cam.top ? "Perspective" : "Vue de dessus"}
-            title={cam.top ? "Voir en perspective (T)" : "Voir de dessus, comme un plan (T)"}
-            onClick={() => setCam((c) => ({ ...c, top: !c.top }))}>
-            {cam.top ? <><Box data-icon="inline-start" /><span className={label}>Perspective</span></>
-              : <><MapIcon data-icon="inline-start" /><span className={label}>Dessus</span></>}
-          </Button>
-          <Button variant="outline" size="icon-sm" className={tool} aria-label="Tourner la vue à gauche" title="Tourner la vue d'un quart de tour (Q)"
-            onClick={() => turn(-1)}><RotateCcw /></Button>
-          <Button variant="outline" size="icon-sm" className={tool} aria-label="Tourner la vue à droite" title="Tourner la vue d'un quart de tour (E)"
-            onClick={() => turn(1)}><RotateCw /></Button>
-          <Button variant="outline" size="icon-sm" className={tool} aria-label="Recentrer" title="Revoir toute la carte (R)"
-            onClick={() => setCam((c) => ({ ...c, recenter: c.recenter + 1 }))}><Maximize2 /></Button>
-          <Button variant={showImage ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={showImage}
-            aria-label="Image" title={showImage ? "Revenir au plan (sol clair, murs sombres)" : "Afficher l'image de la carte au sol"}
-            onClick={toggleImage}><ImageIcon data-icon="inline-start" /><span className={label}>Image</span></Button>
-          {(floors?.length ?? 0) > 1 && (
-            <Button variant={exploded ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={exploded}
-              aria-label="Éclaté" title={exploded ? "Voir l'étage seul (et celui du dessous en transparence)"
-                : "Voir tout le bâtiment, étages écartés : toucher un étage pour l'ouvrir"}
-              onClick={toggleExploded}><Layers data-icon="inline-start" /><span className={label}>Éclaté</span></Button>
-          )}
-        </>}
-        <Button variant={measuring ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={measuring}
-          aria-label="Mesurer" title={view === "3d" ? "Glisser d'un point à un autre (sol, volume, autre étage) : distance et hauteur"
-            : "Glisser d'une case à une autre pour mesurer la distance (Échap pour arrêter)"}
-          onClick={() => { setMeasuring((m) => !m); setRuler(null); setMeasure3d(null); setPlacing(null); setDrawing(null); }}>
-          <Ruler data-icon="inline-start" /><span className={label}>Mesurer</span>
-        </Button>
-        {view === "2d" && <>
-          {onVolumes && (
-            <Button variant={drawing === "volume" ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9"
-              aria-pressed={drawing === "volume"} aria-label="Volume" title="Dessiner des volumes (estrade, pilier, caisse) : ils bloquent la vue"
-              onClick={() => { setDrawing((d) => d === "volume" ? null : "volume"); setMeasuring(false); setRuler(null); setPlacing(null); }}>
-              <Boxes data-icon="inline-start" /><span className={label}>Volume</span>
-            </Button>
-          )}
-          {onHoles && (
-            <Button variant={drawing === "hole" ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9"
-              aria-pressed={drawing === "hole"} aria-label="Trou"
-              title="Dessiner des trous (cage d'escalier, balcon) : en 3D, le sol y est ouvert sur l'étage du dessous"
-              onClick={() => { setDrawing((d) => d === "hole" ? null : "hole"); setMeasuring(false); setRuler(null); setPlacing(null); }}>
-              <SquareDashed data-icon="inline-start" /><span className={label}>Trou</span>
-            </Button>
-          )}
-        </>}
-        {isGM && (
-          <Button variant={playerView ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={playerView}
-            aria-label="Vue des joueurs" onClick={() => setPlayerView((v) => !v)}
-            title="Ce que voient les joueurs : la vision de leurs PJ posés sur la carte">
-            {playerView ? <EyeOff data-icon="inline-start" /> : <Eye data-icon="inline-start" />}<span className={label}>Vue des joueurs</span>
-          </Button>
-        )}
-        {fog && explored.length > 0 && (
-          <Button variant="ghost" size="sm" className="pointer-coarse:h-9" onClick={forgetExplored}
-            title="Effacer sur cet appareil les zones déjà vues : seul reste ce que les PJ voient maintenant">
-            Oublier le déjà-vu
-          </Button>
-        )}
-      </div>
-      {(placingName || measuring || (drawing && view === "2d")) && (
-        <div className="flex flex-wrap items-center gap-1 rounded-md bg-muted px-2 py-1 text-sm">
-          <span className="flex-1">
-            {placingName ? `Touche une case pour poser ${placingName}`
-              : measuring && view === "3d" ? measure3dText ?? "Glisse d'un point à un autre : sol, haut d'un volume, autre étage"
-              : measuring ? "Glisse d'une case à une autre pour mesurer"
-              : drawing === "hole" ? "Glisse pour dessiner un trou · touche un trou pour l'effacer"
-              : "Glisse pour dessiner un volume · touche un volume pour l'effacer"}
-          </span>
-          {drawing === "volume" && !placingName && !measuring && (
-            <label className="flex items-center gap-1 text-xs text-muted-foreground">
-              Hauteur
-              <Input type="number" min={0.5} max={50} step={0.5} value={volumeHeight} className="h-7 w-16"
-                onChange={(e) => setVolumeHeight(Math.min(Math.max(Number(e.target.value) || 1, 0.5), 50))} />
-              cases
-            </label>
-          )}
-          <Button variant="ghost" size="icon-xs" className="pointer-coarse:size-8" aria-label="Annuler"
-            onClick={() => { setPlacing(null); setMeasuring(false); setRuler(null); setMeasure3d(null); setDrawing(null); setSketch(null); }}><X /></Button>
-        </div>
-      )}
-
+      {/* La carte et, posées dessus, ses commandes : la vue en haut à gauche, l'affichage en haut à droite, le zoom à
+          droite, les étages à gauche, les outils en bas. */}
+      <div className={cn("relative overflow-hidden rounded-xl border bg-neutral-950", full ? "min-h-0 flex-1" : "h-[75svh]")}>
       {view === "3d" ? (
-        <Suspense fallback={<div className="flex h-[75svh] items-center justify-center rounded-lg border text-sm text-muted-foreground">
+        <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center text-sm text-neutral-400">
           Chargement de la 3D…</div>}>
           <MapScene3D imageUrl={`/api/rooms/${roomId}/maps/${map.id}/image`} width={W} height={H} rotation={rotation}
             holes={holes3d} walls={walls3d}
             doors={map.doors} lights={map.lights} volumes={volumes3d} layers={layers3d} tokens={tokens3d} fog={fog3d}
             placing={placing !== null}
-            onDoor={isGM ? onDoor : undefined} onGround={ground3d} onDrop={drop3d} fill={full}
-            camera={cam} showImage={showImage} exploded={exploded} measuring={measuring} onMeasure={setMeasure3d}
-            pings={pings} onPing={onPing ? (x, y) => ping({ x, y }) : undefined} onToken={setInfo} onPickFloor={onPickFloor}
-            overlay={info3d && (
-              // Pion touché : son nom, ses moniteurs et statuts (comme l'étiquette de la vue 2D).
-              <div className="pointer-events-none absolute left-2 top-2 max-w-[80%] rounded-md bg-black/75 px-2 py-1 text-xs text-white">
-                {info3d.map((line, n) => <div key={n} className={n ? "" : "text-sm font-semibold"}>{line}</div>)}
-              </div>
-            )} />
+            onDoor={isGM ? onDoor : undefined} onGround={ground3d} onDrop={drop3d}
+            recenter={recenter} showImage={showImage} exploded={exploded} measuring={measuring} onMeasure={setMeasure3d}
+            pings={pings} onPing={onPing ? (x, y) => ping({ x, y }) : undefined} onToken={setInfo} onPickFloor={onPickFloor} />
         </Suspense>
       ) : (
-      <div ref={box} className={cn("overflow-auto overscroll-contain rounded-lg border bg-neutral-950",
-        full ? "min-h-0 flex-1" : "max-h-[75svh]")}>
+      <div ref={box} className="absolute inset-0 overflow-auto overscroll-contain">
         <svg ref={svg} width={W * cell} height={H * cell} viewBox={`0 0 ${W} ${H}`}
           className={cn("block touch-none select-none [-webkit-touch-callout:none]",
             placing !== null || measuring || drawing ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing")}
@@ -804,16 +700,6 @@ export default function MapView({
               </g>
             );
           })}
-          {infoToken && !drag && (() => {
-            const i = byId.get(infoToken.instance_id)!;
-            const lines = [`${fullName(i)}${i.visibility === "cache" ? " (caché)" : ""}`, ...tokenInfo(i, defs, secret).lines];
-            // Au-dessus des anneaux et des pastilles ; la dernière ligne au plus près du pion.
-            return lines.map((line, n) => (
-              <text key={n} x={infoToken.x} y={infoToken.y - 0.95 - px * 6 - (lines.length - 1 - n) * px * 17}
-                fontSize={px * (n ? 12 : 14)} fontWeight={n ? 500 : 600} textAnchor="middle"
-                fill="white" stroke="black" strokeWidth={px * 3.5} paintOrder="stroke" pointerEvents="none">{line}</text>
-            ));
-          })()}
           {pings.map((p) => (
             <g key={p.key} transform={`translate(${p.x} ${p.y})`} pointerEvents="none"
               stroke={p.fromGM ? "#f43f5e" : "#facc15"} fill="none">
@@ -842,21 +728,124 @@ export default function MapView({
       </div>
       )}
 
+      {/* Vue : 2D ou 3D. */}
+      <div className={cn(PANEL, "absolute left-2 top-2")} role="group" aria-label="Vue">
+        {(["2d", "3d"] as const).map((v) => (
+          <Button key={v} variant="ghost" size="sm" aria-pressed={view === v} className={cn(TOOL, "h-8 px-2.5 pointer-coarse:h-10")}
+            title={v === "3d" ? "Carte en relief" : "Carte à plat"} onClick={() => { if (view !== v) toggleView(); }}>
+            {v === "3d" ? <Box data-icon="inline-start" /> : <MapIcon data-icon="inline-start" />}{v.toUpperCase()}
+          </Button>
+        ))}
+      </div>
+      {/* Affichage : vue des joueurs (MJ), plein écran. */}
+      <div className={cn(PANEL, "absolute right-2 top-2")}>
+        {isGM && (
+          <Tool label="Vue des joueurs" on={playerView} title="Ce que voient les joueurs : la vision de leurs PJ posés sur la carte"
+            onClick={() => setPlayerView((v) => !v)}>{playerView ? <EyeOff /> : <Eye />}</Tool>
+        )}
+        <Tool label={full ? "Quitter le plein écran" : "Plein écran"} on={full} onClick={() => setFull((f) => !f)}>
+          {full ? <Minimize /> : <Maximize />}
+        </Tool>
+      </div>
+      {/* Zoom et cadrage. */}
+      <div className={cn(PANEL, "absolute right-2 top-1/2 -translate-y-1/2 flex-col")}>
+        {view === "2d" ? <>
+          <Tool label="Mon perso" title="Centrer sur mon perso (encore : le suivant)"
+            disabled={!placed.some((t) => byId.get(t.instance_id)!.character.kind === "pj")} onClick={locate}><LocateFixed /></Tool>
+          <Tool label="Zoom avant" title="Zoom avant (ou molette, ou pincer)" onClick={() => zoomCenter(1.25)}><ZoomIn /></Tool>
+          <Tool label="Zoom arrière" title="Zoom arrière (ou molette, ou pincer)" onClick={() => zoomCenter(1 / 1.25)}><ZoomOut /></Tool>
+          <Tool label="Voir toute la carte" onClick={fit}><Maximize2 /></Tool>
+        </> : <Tool label="Recentrer" title="Revoir toute la carte (R)" onClick={() => setRecenter((n) => n + 1)}><Maximize2 /></Tool>}
+      </div>
+      {/* Étages du bâtiment : on passe de l'un à l'autre ; en 3D, tout le bâtiment écarté. */}
+      {floorList.length > 0 && (
+        <div className={cn(PANEL, "absolute left-2 top-1/2 max-h-[55%] -translate-y-1/2 flex-col items-stretch overflow-y-auto")}
+          role="tablist" aria-label="Étages">
+          {floorList.map((f) => (
+            <Button key={f.id} role="tab" aria-selected={f.id === map.id} variant="ghost" size="sm" title={f.name}
+              className={cn(TOOL, "h-8 max-w-28 justify-start px-2 pointer-coarse:h-10 aria-selected:bg-white/20 aria-selected:text-white")}
+              onClick={() => { if (f.id !== map.id) onPickFloor?.(f.id); }}><span className="truncate">{f.name}</span></Button>
+          ))}
+          {view === "3d" && <>
+            <div className="mx-1 my-0.5 h-px bg-white/15" />
+            <Tool label="Éclaté" text on={exploded} onClick={toggleExploded}
+              title={exploded ? "Voir l'étage seul (et celui du dessous en transparence)"
+                : "Voir tout le bâtiment, étages écartés : toucher un étage pour l'ouvrir"}><Layers /></Tool>
+          </>}
+        </div>
+      )}
+      {/* Outils. */}
+      <div className={cn(PANEL, "absolute bottom-2 left-1/2 -translate-x-1/2")}>
+        <Tool label="Mesurer" text on={measuring} onClick={() => { const on = !measuring; stopModes(); setMeasuring(on); }}
+          title={view === "3d" ? "Glisser d'un point à un autre (sol, volume, autre étage) : distance et hauteur"
+            : "Glisser d'une case à une autre pour mesurer la distance (Échap pour arrêter)"}><Ruler /></Tool>
+        {view === "2d"
+          ? <Tool label="Grille" text on={grid} onClick={toggleGrid}><Grid3x3 /></Tool>
+          : <Tool label="Image" text on={showImage} onClick={toggleImage}
+            title={showImage ? "Voir un plan clair quadrillé à la place de l'image" : "Afficher l'image de la carte au sol"}><ImageIcon /></Tool>}
+        {view === "2d" && onVolumes && (
+          <Tool label="Volume" text on={drawing === "volume"} onClick={() => draw("volume")}
+            title="Dessiner des volumes (estrade, pilier, caisse) : ils bloquent la vue"><Boxes /></Tool>
+        )}
+        {view === "2d" && onHoles && (
+          <Tool label="Trou" text on={drawing === "hole"} onClick={() => draw("hole")}
+            title="Dessiner des trous (cage d'escalier, balcon) : en 3D, le sol y est ouvert sur l'étage du dessous"><SquareDashed /></Tool>
+        )}
+        <Popover>
+          <PopoverTrigger asChild><Tool label="Aide"><CircleHelp /></Tool></PopoverTrigger>
+          <PopoverContent side="top" className="w-72 text-xs">
+            <ul className="flex flex-col gap-1">{help.map((h) => <li key={h}>{h}</li>)}</ul>
+            {fog && explored.length > 0 && (
+              <Button variant="outline" size="sm" onClick={forgetExplored}
+                title="Effacer sur cet appareil les zones déjà vues : seul reste ce que les PJ voient maintenant">
+                Oublier le déjà-vu
+              </Button>
+            )}
+          </PopoverContent>
+        </Popover>
+      </div>
+      {/* Mode en cours (poser, mesurer, dessiner) : ce qu'il faut faire, et l'arrêter. */}
+      {hint && (
+        <div className={cn(PANEL, "absolute left-1/2 top-14 w-max max-w-[calc(100%-1rem)] -translate-x-1/2 gap-2 pl-3 text-sm pointer-coarse:top-16")}>
+          <span>{hint}</span>
+          {drawing === "volume" && view === "2d" && !placingName && !measuring && (
+            <label className="flex shrink-0 items-center gap-1 text-xs text-neutral-300">
+              Hauteur
+              <Input type="number" min={0.5} max={50} step={0.5} value={volumeHeight}
+                className="h-7 w-16 border-white/20 bg-white/10 text-white"
+                onChange={(e) => setVolumeHeight(Math.min(Math.max(Number(e.target.value) || 1, 0.5), 50))} />
+              cases
+            </label>
+          )}
+          <Tool label="Annuler (Échap)" onClick={stopModes}><X /></Tool>
+        </div>
+      )}
+      {/* Pion touché : son nom, ses moniteurs et statuts. */}
+      {infoLines && !drag && (
+        <div className="pointer-events-none absolute bottom-14 left-2 max-w-[70%] rounded-lg bg-neutral-900/85 px-2.5 py-1.5 text-xs
+          text-white shadow-lg backdrop-blur pointer-coarse:bottom-16">
+          {infoLines.map((line, n) => <div key={n} className={n ? "text-neutral-300" : "text-sm font-semibold"}>{line}</div>)}
+        </div>
+      )}
+      </div>
+
       {movable.length > 0 && (
-        // Plein écran : une seule ligne qui défile, pour laisser la place à la carte.
-        <div className={cn("flex gap-1", full ? "shrink-0 overflow-x-auto pb-1" : "flex-wrap")}>
+        // Les pions qu'on peut poser : choisir, puis toucher une case. Plein écran : une seule ligne qui défile.
+        <div className={cn("flex items-center gap-1.5", full ? "shrink-0 overflow-x-auto pb-1" : "flex-wrap")}>
+          <span className="shrink-0 text-xs font-medium text-muted-foreground">Pions</span>
           {movable.map((i) => {
             const on = map.tokens.some((t) => t.instance_id === i.id);
             return (
-              <span key={i.id} className="inline-flex shrink-0 items-center">
-                <Button size="xs" className="pointer-coarse:h-9 pointer-coarse:px-3" variant={placing === i.id ? "default" : "outline"}
-                  title={on ? "Déplacer : choisis puis touche une case" : "Poser sur la carte : choisis puis touche une case"}
-                  onClick={() => { setMeasuring(false); setRuler(null); setDrawing(null); setPlacing(placing === i.id ? null : i.id); }}>
-                  <span className="size-2 rounded-full" style={{ background: COLORS[i.character.kind] }} />
-                  {fullName(i)}{!on && " (hors carte)"}
-                </Button>
+              <span key={i.id} className={cn("inline-flex shrink-0 items-center rounded-full border pr-0.5",
+                placing === i.id ? "border-primary bg-primary text-primary-foreground" : "bg-background", !on && "border-dashed")}>
+                <button type="button" className="flex h-7 items-center gap-1.5 rounded-full pl-1.5 pr-2 text-xs font-medium pointer-coarse:h-9"
+                  title={on ? "Déplacer : choisis puis touche une case" : "Pas encore sur la carte : choisis puis touche une case"}
+                  onClick={() => { const id = placing === i.id ? null : i.id; stopModes(); setPlacing(id); }}>
+                  <span className="size-3 rounded-full ring-2 ring-white/70" style={{ background: COLORS[i.character.kind] }} />
+                  {fullName(i)}
+                </button>
                 {on && (
-                  <Button variant="ghost" size="icon-xs" className="pointer-coarse:size-9" aria-label={`Retirer ${fullName(i)} de la carte`}
+                  <Button variant="ghost" size="icon-xs" className="rounded-full pointer-coarse:size-8" aria-label={`Retirer ${fullName(i)} de la carte`}
                     title="Retirer de la carte" onClick={() => onMove(i.id, null, null)}><X /></Button>
                 )}
               </span>
@@ -864,14 +853,24 @@ export default function MapView({
           })}
         </div>
       )}
-      {view === "2d" && !full && (
-        <p className="text-xs text-muted-foreground">
-          {touch ? "Glisser pour défiler · pincer pour zoomer · toucher un pion pour son nom"
-            : "Glisser le fond pour faire défiler · molette ou pincer pour zoomer"}
-          {onPing && (touch ? " · appui long pour montrer un endroit" : " · double-clic pour montrer un endroit aux autres")}
-        </p>
-      )}
     </div>
+  );
+}
+
+/** Panneau posé sur la carte : verre sombre, lisible sur l'image comme sur le plan clair. */
+const PANEL = "flex items-center gap-0.5 rounded-xl border border-white/10 bg-neutral-900/85 p-1 text-neutral-100 shadow-lg backdrop-blur";
+/** Bouton d'un panneau : clair sur le verre sombre, allumé quand il est enfoncé. */
+const TOOL = "text-neutral-200 hover:bg-white/10 hover:text-white dark:hover:bg-white/10 aria-pressed:bg-white/20 aria-pressed:text-white "
+  + "aria-expanded:bg-white/20 aria-expanded:text-white";
+
+/** Bouton d'un panneau : une icône ; `text` : son intitulé à côté (sur grand écran). */
+function Tool({ label, title, on, text, children, className, ...rest }:
+  ComponentProps<typeof Button> & { label: string; on?: boolean; text?: boolean }) {
+  return (
+    <Button variant="ghost" size={text ? "sm" : "icon-sm"} aria-label={label} title={title ?? label} aria-pressed={on}
+      className={cn(TOOL, text ? "h-8 px-2 pointer-coarse:h-10" : "size-8 pointer-coarse:size-10", className)} {...rest}>
+      {children}{text && <span className="max-sm:sr-only">{label}</span>}
+    </Button>
   );
 }
 
@@ -919,6 +918,8 @@ export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onUpdate, onR
   const nudge = (dx: number, dy: number) => current && void onUpdate(mapId, {
     offset_x: (current.offset_x ?? 0) + dx * OFFSET_STEP, offset_y: (current.offset_y ?? 0) + dy * OFFSET_STEP });
   const num = (v: number | undefined) => String(v ?? 0).replace(".", ",");
+  const [open, setOpen] = useState(false);
+  const floorCount = maps.filter((m) => m.base_id === mapId).length;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Select value={String(mapId)} onValueChange={(v) => onPick(Number(v))}>
@@ -935,6 +936,22 @@ export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onUpdate, onR
         title={shown ? "Les joueurs n'auront plus de carte" : "Elle remplace la carte que voient les joueurs (avec ses étages)"}>
         {shown ? <><EyeOff data-icon="inline-start" />Ne plus montrer</> : <><Eye data-icon="inline-start" />Montrer aux joueurs</>}
       </Button>
+      {/* Réglages rares (étage, décalage, quart de tour, suppression) : rangés, la barre reste courte. */}
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button variant="outline" size="sm"><Settings2 data-icon="inline-start" />Réglages</Button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-80 gap-3">
+          <section className="flex flex-col gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Bâtiment</h3>
+            {hasFloors && (
+              <p className="text-sm text-muted-foreground">
+                Base de {floorCount} étage{floorCount > 1 ? "s" : ""} : les autres cartes s'empilent sur elle.
+              </p>
+            )}
+            {!hasFloors && !bases.length && !current?.base_id && (
+              <p className="text-sm text-muted-foreground">Ajoute une autre carte pour l'empiler sur celle-ci (ou l'inverse).</p>
+            )}
       {/* Étages : poser cette carte sur une autre. Une carte qui a des étages reste une base. */}
       {!hasFloors && bases.length > 0 && (
         // Toujours une valeur et un <SelectValue /> : sans eux, Radix n'a rien où placer le menu et il ne s'ouvre pas.
@@ -944,7 +961,7 @@ export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onUpdate, onR
           const top = Math.max(0, ...maps.filter((m) => m.base_id === base && m.id !== mapId).map(floorLevel));
           void onUpdate(mapId, { base_id: base, elevation: base === null ? 0 : current?.base_id ? current.elevation ?? 0 : top + 2 });
         }}>
-          <SelectTrigger size="sm" className="min-w-36" title="Poser cette carte sur une autre : un étage du même bâtiment">
+          <SelectTrigger size="sm" className="w-full" title="Poser cette carte sur une autre : un étage du même bâtiment">
             {/* Carte seule : l'invite plutôt que l'option choisie, pour qu'on comprenne à quoi sert le menu. */}
             <Layers /><SelectValue>{current?.base_id ? undefined : "Empiler sur…"}</SelectValue>
           </SelectTrigger>
@@ -954,52 +971,55 @@ export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onUpdate, onR
           </SelectContent>
         </Select>
       )}
-      {current?.base_id && (
-        <label className="flex items-center gap-1 text-sm text-muted-foreground" title="Hauteur au-dessus de la base (négatif : sous-sol)">
-          à
-          <Input inputMode="decimal" value={elevation} className="h-8 w-16" onChange={(e) => setElevation(e.target.value)}
-            onBlur={saveElevation} onKeyDown={(e) => { if (e.key === "Enter") saveElevation(); }} />
-          cases
-        </label>
-      )}
-      {current?.base_id && <>
-        <span className="flex items-center">
-          <Button variant="ghost" size="icon-sm" aria-label="Monter d'un étage" title={above ? `Passer au-dessus de ${above.name}` : "Déjà l'étage du haut"}
-            disabled={!above} onClick={() => above && void swap(above)}><ChevronsUp /></Button>
-          <Button variant="ghost" size="icon-sm" aria-label="Descendre d'un étage" title={below ? `Passer sous ${below.name}` : "Déjà l'étage du bas (sous la base : hauteur négative)"}
-            disabled={!below} onClick={() => below && void swap(below)}><ChevronsDown /></Button>
-        </span>
-        {/* Décalage sur la base : pour caler en 3D un escalier sur celui de l'étage du dessous. */}
-        <span className="flex items-center text-sm text-muted-foreground" title="Décaler l'étage sur sa base (en 3D), par demi-case">
-          {([[ArrowLeft, -1, 0, "à gauche"], [ArrowUp, 0, -1, "vers le haut"], [ArrowDown, 0, 1, "vers le bas"],
-            [ArrowRight, 1, 0, "à droite"]] as const).map(([Icon, dx, dy, where]) => (
-            <Button key={where} variant="ghost" size="icon-sm" aria-label={`Décaler ${where}`} onClick={() => nudge(dx, dy)}><Icon /></Button>
-          ))}
-          <span className="ml-1 tabular-nums">{num(current.offset_x)} ; {num(current.offset_y)}</span>
-        </span>
-      </>}
-      <span className="flex items-center">
-        <Button variant="ghost" size="icon-sm" aria-label="Tourner à gauche" title="Tourner la carte d'un quart de tour (murs, portes et pions compris)"
-          onClick={() => onRotate(false)}><RotateCcw /></Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Tourner à droite" title="Tourner la carte d'un quart de tour (murs, portes et pions compris)"
-          onClick={() => onRotate(true)}><RotateCw /></Button>
-      </span>
-      <Button variant="ghost" size="icon-sm" aria-label="Supprimer la carte" title="Supprimer la carte" onClick={onDelete}>
-        <Trash2 />
-      </Button>
-    </div>
-  );
-}
-
-/** Étages du bâtiment, du plus haut au plus bas : on passe de l'un à l'autre (pour y poser son pion, par exemple). */
-export function FloorTabs({ floors, mapId, onPick }: { floors: MapSummary[]; mapId: number; onPick: (id: number) => void }) {
-  return (
-    <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Étages">
-      <Layers className="size-4 text-muted-foreground" aria-hidden />
-      {[...floors].reverse().map((f) => (
-        <Button key={f.id} role="tab" aria-selected={f.id === mapId} size="xs" className="pointer-coarse:h-9"
-          variant={f.id === mapId ? "secondary" : "ghost"} onClick={() => onPick(f.id)}>{f.name}</Button>
-      ))}
+            {current?.base_id && <>
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <label className="flex items-center gap-1.5" title="Hauteur au-dessus de la base (négatif : sous-sol)">
+                  Hauteur
+                  <Input inputMode="decimal" value={elevation} className="h-8 w-16" onChange={(e) => setElevation(e.target.value)}
+                    onBlur={saveElevation} onKeyDown={(e) => { if (e.key === "Enter") saveElevation(); }} />
+                  cases
+                </label>
+                <span className="flex items-center">
+                  <Button variant="outline" size="icon-sm" aria-label="Monter d'un étage"
+                    title={above ? `Passer au-dessus de ${above.name}` : "Déjà l'étage du haut"}
+                    disabled={!above} onClick={() => above && void swap(above)}><ChevronsUp /></Button>
+                  <Button variant="outline" size="icon-sm" className="ml-1" aria-label="Descendre d'un étage"
+                    title={below ? `Passer sous ${below.name}` : "Déjà l'étage du bas (sous la base : hauteur négative)"}
+                    disabled={!below} onClick={() => below && void swap(below)}><ChevronsDown /></Button>
+                </span>
+              </div>
+              {/* Décalage sur la base : pour caler en 3D un escalier sur celui de l'étage du dessous. Une croix de flèches. */}
+              <div className="flex items-center justify-between gap-2 text-sm" title="Décaler l'étage sur sa base (en 3D), par demi-case">
+                <span>Décalage <span className="tabular-nums text-muted-foreground">{num(current.offset_x)} ; {num(current.offset_y)}</span></span>
+                <span className="grid grid-cols-3 gap-0.5">
+                  {([[ArrowUp, 0, -1, "vers le haut", "col-start-2"], [ArrowLeft, -1, 0, "à gauche", "col-start-1"],
+                    [ArrowDown, 0, 1, "vers le bas", "col-start-2"], [ArrowRight, 1, 0, "à droite", "col-start-3"]] as const)
+                    .map(([Icon, dx, dy, where, col]) => (
+                      <Button key={where} variant="outline" size="icon-xs" className={cn(col, where === "vers le bas" && "row-start-2")}
+                        aria-label={`Décaler ${where}`} onClick={() => nudge(dx, dy)}><Icon /></Button>
+                    ))}
+                </span>
+              </div>
+            </>}
+          </section>
+          <Separator />
+          <section className="flex flex-col gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Carte</h3>
+            <div className="flex items-center justify-between gap-2 text-sm">
+              Tourner d'un quart de tour
+              <span className="flex items-center gap-1">
+                <Button variant="outline" size="icon-sm" aria-label="Tourner à gauche" title="Murs, portes et pions compris"
+                  onClick={() => onRotate(false)}><RotateCcw /></Button>
+                <Button variant="outline" size="icon-sm" aria-label="Tourner à droite" title="Murs, portes et pions compris"
+                  onClick={() => onRotate(true)}><RotateCw /></Button>
+              </span>
+            </div>
+            <Button variant="destructive" size="sm" className="self-start" onClick={() => { setOpen(false); onDelete(); }}>
+              <Trash2 data-icon="inline-start" />Supprimer la carte
+            </Button>
+          </section>
+        </PopoverContent>
+      </Popover>
     </div>
   );
 }

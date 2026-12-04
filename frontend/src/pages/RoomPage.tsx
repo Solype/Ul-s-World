@@ -9,7 +9,7 @@ import {
 } from "@/api/client";
 import { useUser } from "@/auth/AuthContext";
 import type { DamageInput } from "@/components/room/DamagePopover";
-import MapView, { buildingOf, FloorTabs, MapPicker, MapUploadButton, type MapPingMark } from "@/components/room/MapView";
+import MapView, { buildingOf, MapPicker, MapUploadButton, type MapPingMark } from "@/components/room/MapView";
 import RoomBoard, { newGroupLayout, type Layout } from "@/components/room/RoomBoard";
 import type { StatusActions, StatusColor } from "@/components/room/StatusTags";
 import { Badge } from "@/components/ui/badge";
@@ -463,7 +463,6 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
               <MapPicker maps={maps} mapId={mapId} onPick={setMapId} onShow={(active) => showMap(mapId, active)}
                 onDelete={() => setDeletingMap(true)} onUpdate={updateMap} onRotate={rotateMap} />
             )}
-            {floors.length > 1 && mapId !== null && <FloorTabs floors={floors} mapId={mapId} onPick={setMapId} />}
             {map === undefined ? (
               <Skeleton className="h-96" />
             ) : map === null ? (

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -52,11 +52,9 @@ type Props = {
   onGround: (x: number, y: number) => void;
   /** Fin d'un glisser de pion, à l'endroit lâché (pas encore calé sur la case). */
   onDrop: (id: number, x: number, y: number) => void;
-  /** Plein écran : toute la hauteur du parent au lieu de 75 % de l'écran. */
-  fill?: boolean;
-  /** Caméra guidée : vue de dessus ou en perspective, `quarter` quarts de tour ; `recenter` change : on recentre. */
-  camera: { top: boolean; quarter: number; recenter: number };
-  /** L'image de la carte au sol ; sinon un plan d'architecte (sol clair quadrillé, murs sombres). */
+  /** Change : la caméra revient à sa vue de départ. */
+  recenter: number;
+  /** L'image de la carte au sol ; sinon un plan (sol clair quadrillé, murs sombres). */
   showImage: boolean;
   /** Tous les étages, écartés (toucher un étage l'ouvre) ; sinon seulement l'étage du dessous, en fantôme. */
   exploded: boolean;
@@ -69,26 +67,21 @@ type Props = {
   onToken?: (id: number) => void;
   /** Vue éclatée : étage touché. */
   onPickFloor?: (id: number) => void;
-  /** Par-dessus la vue (infos du pion touché...). */
-  overlay?: ReactNode;
 };
 /** Mesure 3D : écarts en cases, calés sur les centres des cases à plat ; `dy` : écart de hauteur. */
 export type Measure3D = { dx: number; dz: number; dy: number };
 export type Ping3D = { key: number; x: number; y: number; fromGM: boolean };
 
 // Mesures en cases (1 case = 1 unité 3D). x de la carte -> X, y de la carte -> Z.
-const WALL_H = 0.8; // coupe à mi-hauteur, comme une maquette d'architecte : on voit dans les pièces et les pions
+const WALL_H = 1; // un peu plus haut qu'un pion : on voit encore dans les pièces de biais
 const EXPLODE = 2.2; // vue éclatée : écart entre étages multiplié d'autant
-const PERSP_PHI = THREE.MathUtils.degToRad(50); // vue en perspective : angle depuis la verticale
-const EXPLODED_PHI = THREE.MathUtils.degToRad(68);
-const TOP_PHI = 0.0001; // vue de dessus (pas 0 : la caméra garderait une orientation indéfinie)
 const LONG_PRESS_MS = 550; // appui long au doigt : ping
-// Plan d'architecte : papier, sol, quadrillage, murs.
-const PAPER = "#d6d3d1", FLOOR = "#fafaf9", GRID = "#e7e5e4";
+// Plan : papier, sol, quadrillage, murs. Image : fond sombre.
+const PAPER = "#d6d3d1", FLOOR = "#fafaf9", GRID = "#e7e5e4", DARK = "#101114";
 const PLAN_WALL = new THREE.Color("#292524"), PLAN_WALL_DIM = new THREE.Color("#a8a29e");
 const WALL_T = 0.14;
 const DOOR_T = 0.1;
-const LIGHT_Y = 0.6; // hauteur des torches (cases), sous le haut des murs (WALL_H)
+const LIGHT_Y = 0.8; // hauteur des torches (cases), sous le haut des murs (WALL_H)
 const LIGHT_GAIN = 1.6; // intensité du fichier -> intensité Three.js
 const LIGHT_MAX = 48; // au-delà, les shaders deviennent lourds sur téléphone
 const FOG_PX = 24; // pixels de brouillard par case
@@ -99,10 +92,10 @@ const WALL_SEEN = new THREE.Color("#8b8276");
 const WALL_DIM = new THREE.Color("#3f3b36");
 
 /**
- * Vue 3D de la carte, comme une maquette d'architecte : sol clair quadrillé (ou l'image de la carte), murs du fichier
- * Universal VTT coupés à mi-hauteur, portes, pions debout. Caméra guidée : de dessus ou en perspective, tournée par
- * quarts de tour (boutons, Q / E) ; glisser déplace, molette ou pincer zoome : on ne peut pas s'y perdre. Tout l'état
- * (brouillard, vision, pions visibles) vient de la vue 2D : ce composant ne fait que le dessiner, avec les mêmes règles.
+ * Vue 3D de la carte : l'image au sol (ou un plan clair quadrillé), les murs du fichier Universal VTT montés en volume,
+ * les portes, les pions debout. Caméra orthographique qu'on tourne (un doigt / clic gauche), déplace (deux doigts / clic
+ * droit) et zoome (pincer / molette). Tout l'état (brouillard, vision, pions visibles) vient de la vue 2D : ce composant
+ * ne fait que le dessiner, avec les mêmes règles. Il remplit son parent (positionné).
  */
 export default function MapScene3D(props: Props) {
   const box = useRef<HTMLDivElement>(null);
@@ -123,7 +116,7 @@ export default function MapScene3D(props: Props) {
   }, [props.imageUrl, props.width, props.height, props.rotation]); // le reste passe par `latest`
 
   const { walls, doors, lights, volumes, layers, tokens, fog, placing, holes, showImage, exploded, measuring, pings } = props;
-  const { top, quarter, recenter } = props.camera;
+  const { recenter } = props;
   useEffect(() => { scene.current?.setHoles(holes); }, [holes]);
   useEffect(() => { scene.current?.setLook(showImage); }, [showImage]);
   useEffect(() => { scene.current?.setWalls(walls, doors, fog); }, [walls, doors, fog, showImage]);
@@ -133,22 +126,16 @@ export default function MapScene3D(props: Props) {
   useEffect(() => { scene.current?.setTokens(tokens); }, [tokens]);
   useEffect(() => { scene.current?.setFog(fog); }, [fog]);
   useEffect(() => { scene.current?.setPings(pings); }, [pings]);
-  useEffect(() => { scene.current?.aim(top, quarter); }, [top, quarter]);
   useEffect(() => { if (recenter) scene.current?.recenter(); }, [recenter]);
   useEffect(() => { if (!measuring) scene.current?.clearRuler(); }, [measuring]);
   useEffect(() => { if (box.current) box.current.style.cursor = placing || measuring ? "crosshair" : ""; }, [placing, measuring]);
 
   if (error) {
-    return <div className="flex h-[75svh] items-center justify-center rounded-lg border p-4 text-sm text-muted-foreground">
+    return <div className="absolute inset-0 flex items-center justify-center p-4 text-sm text-neutral-400">
       Vue 3D indisponible sur cet appareil (WebGL) : {error}
     </div>;
   }
-  return (
-    <div className={`relative ${props.fill ? "min-h-0 flex-1" : "h-[75svh]"} overflow-hidden rounded-lg border`}>
-      <div ref={box} className="absolute inset-0 touch-none" onContextMenu={(e) => e.preventDefault()} />
-      {props.overlay}
-    </div>
-  );
+  return <div ref={box} className="absolute inset-0 touch-none" onContextMenu={(e) => e.preventDefault()} />;
 }
 
 type Scene = {
@@ -161,7 +148,6 @@ type Scene = {
   setTokens: (tokens: Token3D[]) => void;
   setFog: (fog: Props["fog"]) => void;
   setPings: (pings: Ping3D[]) => void;
-  aim: (top: boolean, quarter: number) => void;
   recenter: () => void;
   clearRuler: () => void;
   dispose: () => void;
@@ -198,48 +184,31 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   const scene = new THREE.Scene();
   const center = new THREE.Vector3(W / 2, 0, H / 2);
 
-  // Caméra guidée : orthographique, de dessus ou à 50° de la verticale, par quarts de tour. On ne la tourne pas à la
-  // main : glisser (un doigt, clic gauche ou droit) la déplace, molette ou pincer zoome.
+  // Caméra isométrique : orthographique, ~50° au-dessus du sol, un peu de biais. On la tourne (un doigt, clic gauche),
+  // la déplace (deux doigts, clic droit) et zoome (pincer, molette).
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000);
   const dist = Math.max(W, H) * 2;
-  // Vue éclatée : plus rasante, pour que les étages écartés ne se recouvrent pas à l'écran.
-  const spherical = (top: boolean, quarter: number) =>
-    new THREE.Spherical(dist, top ? TOP_PHI : props.current.exploded ? EXPLODED_PHI : PERSP_PHI, (quarter * Math.PI) / 2);
-  camera.position.copy(center).add(new THREE.Vector3().setFromSpherical(spherical(props.current.camera.top, props.current.camera.quarter)));
+  const iso = new THREE.Vector3(0.35, 1.25, 0.9).normalize().multiplyScalar(dist);
+  camera.position.copy(center).add(iso);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.copy(center);
-  controls.enableRotate = false;
+  controls.enableDamping = true;
+  controls.maxPolarAngle = THREE.MathUtils.degToRad(80); // jamais sous le sol
   controls.minZoom = 0.3;
   controls.maxZoom = 12;
   controls.screenSpacePanning = false; // le déplacement reste parallèle au sol
-  controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN };
-  controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
-  camera.lookAt(center);
+  controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+  controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
 
-  /** Vers une vue (dessus ou perspective, quarts de tour) en 300 ms, autour du point regardé ; l'azimut par le plus court. */
-  let aimFrame = 0;
-  function aim(top: boolean, quarter: number) {
-    const target = controls.target;
-    const from = new THREE.Spherical().setFromVector3(camera.position.clone().sub(target));
-    const to = spherical(top, quarter);
-    const turn = ((((to.theta - from.theta) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
-    const start = performance.now();
-    cancelAnimationFrame(aimFrame);
-    const step = () => {
-      const k = Math.min(1, (performance.now() - start) / 300), e = k * (2 - k);
-      const s = new THREE.Spherical(from.radius, from.phi + (to.phi - from.phi) * e, from.theta + turn * e);
-      camera.position.copy(target).add(new THREE.Vector3().setFromSpherical(s));
-      camera.lookAt(target);
-      render();
-      if (k < 1) aimFrame = requestAnimationFrame(step);
-    };
-    aimFrame = requestAnimationFrame(step);
-  }
+  /** Cadrage de départ : toute la carte, ou tout le bâtiment en vue éclatée (regard à mi-hauteur, zoom arrière). */
+  const framing = { y: 0, zoom: 1 };
   function recenter() {
-    controls.target.copy(center);
-    camera.zoom = 1;
+    controls.target.set(center.x, framing.y, center.z);
+    camera.position.copy(controls.target).add(iso);
+    camera.zoom = framing.zoom;
     camera.updateProjectionMatrix();
-    aim(props.current.camera.top, props.current.camera.quarter);
+    controls.update();
+    render();
   }
 
   const sky = new THREE.HemisphereLight("#ffffff", "#404040", 2.2);
@@ -280,7 +249,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     groundMaterial.color.set(showImage ? "#ffffff" : FLOOR);
     groundMaterial.needsUpdate = true;
     grid.visible = !showImage;
-    scene.background = new THREE.Color(showImage ? "#0a0a0a" : PAPER);
+    scene.background = new THREE.Color(showImage ? DARK : PAPER);
     render();
   }
 
@@ -384,17 +353,21 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     const below = layers.filter((l) => l.y < 0).sort((a, b) => b.y - a.y)[0];
     const plan = !props.current.showImage;
     const list = exploded ? layers : below ? [below] : [];
-    // Vue éclatée : tout le bâtiment doit tenir dans la vue (regard à mi-hauteur, zoom arrière) ; retour à l'étage seul :
-    // on revient au sol. Seulement quand le mode ou le nombre d'étages change, pas à chaque mise à jour d'un étage.
-    const framing = `${exploded}:${list.length}`;
-    if (framing !== lastFraming) {
-      lastFraming = framing;
+    // Vue éclatée : tout le bâtiment doit tenir dans la vue ; retour à l'étage seul : on revient au sol. Seulement quand
+    // le mode ou le nombre d'étages change, pas à chaque mise à jour d'un étage. La caméra garde son angle.
+    const key = `${exploded}:${list.length}`;
+    if (key !== lastFraming) {
+      lastFraming = key;
       const ys = [0, WALL_H, ...list.map((l) => (exploded ? l.y * EXPLODE : l.y))];
       const span = Math.max(...ys) - Math.min(...ys);
-      controls.target.y = exploded ? (Math.max(...ys) + Math.min(...ys)) / 2 : 0;
-      camera.zoom = exploded ? Math.min(1, Math.hypot(W, H) / (Math.hypot(W, H) + span * 1.5)) : 1;
+      framing.y = exploded ? (Math.max(...ys) + Math.min(...ys)) / 2 : 0;
+      framing.zoom = exploded ? Math.min(1, Math.hypot(W, H) / (Math.hypot(W, H) + span * 1.5)) : 1;
+      const offset = camera.position.clone().sub(controls.target);
+      controls.target.y = framing.y;
+      camera.position.copy(controls.target).add(offset);
+      camera.zoom = framing.zoom;
       camera.updateProjectionMatrix();
-      aim(props.current.camera.top, props.current.camera.quarter);
+      controls.update();
     }
     for (const l of list) {
       // Tout l'étage dans un groupe placé à sa hauteur et à son décalage : sol, murs et volumes en coordonnées de sa carte.
@@ -798,7 +771,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
 
   let disposed = false;
   return {
-    setWalls, setVolumes, setLayers, setLights, setTokens, setFog, setLook, setPings, aim, recenter, clearRuler,
+    setWalls, setVolumes, setLayers, setLights, setTokens, setFog, setLook, setPings, recenter, clearRuler,
     setHoles(holes: Hole3D[]) {
       ground.geometry.dispose();
       ground.geometry = floorGeometry(W, H, holes, rotation);
@@ -808,7 +781,6 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
       ground.geometry.dispose();
       disposed = true;
       cancelAnimationFrame(frame);
-      cancelAnimationFrame(aimFrame);
       cancelPress();
       canvas.removeEventListener("dblclick", doubleClick);
       clear(rulerGroup);
