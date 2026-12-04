@@ -49,6 +49,33 @@ export function visibilityPolygon(x: number, y: number, walls: Segment[], width:
   return polygon;
 }
 
+/** Rectangle en cases (trou du sol). */
+export type Rect = { x: number; y: number; w: number; h: number };
+
+/** La part d'un polygone dans un rectangle (Sutherland-Hodgman : le rectangle est convexe, le polygone quelconque).
+ * Vide (moins de 3 points) s'ils ne se touchent pas. Sert à la vision verticale : ce qu'on voit d'un trou. */
+export function clipToRect(polygon: Point[], { x, y, w, h }: Rect): Point[] {
+  const edges: [(p: Point) => number, (a: Point, b: Point) => Point][] = [
+    [(p) => p[0] - x, (a, b) => [x, a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0])]],
+    [(p) => x + w - p[0], (a, b) => [x + w, a[1] + ((b[1] - a[1]) * (x + w - a[0])) / (b[0] - a[0])]],
+    [(p) => p[1] - y, (a, b) => [a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]), y]],
+    [(p) => y + h - p[1], (a, b) => [a[0] + ((b[0] - a[0]) * (y + h - a[1])) / (b[1] - a[1]), y + h]],
+  ];
+  let out = polygon;
+  for (const [inside, cut] of edges) {
+    const input = out;
+    out = [];
+    input.forEach((b, i) => {
+      const a = input[(i + input.length - 1) % input.length];
+      if (inside(b) >= 0) {
+        if (inside(a) < 0) out.push(cut(a, b));
+        out.push(b);
+      } else if (inside(a) >= 0) out.push(cut(a, b));
+    });
+  }
+  return out.length >= 3 ? out : [];
+}
+
 export function insidePolygon([x, y]: Point, polygon: Point[]) {
   let inside = false;
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {

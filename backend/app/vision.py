@@ -1,6 +1,7 @@
 """Ligne de vue sur la carte d'une room : ce qui se trouve derrière un mur ou une porte fermée n'est pas vu.
 
-Vision à plat (pas de hauteur), sans portée ni lumière pour l'instant. Le frontend dessine le même brouillard
+Vision à plat, sans portée ni lumière pour l'instant ; entre étages, seulement à la verticale, par les trous du sol
+(`in_holes`, voir `map_tokens`). Le frontend dessine le même brouillard
 (`frontend/src/lib/vision.ts`) ; ici, le serveur décide quels pions il envoie aux joueurs.
 """
 
@@ -34,6 +35,11 @@ def blocked(ax: float, ay: float, bx: float, by: float, segments: list[Segment])
         if d1 * d2 <= 0 and _cross(ax, ay, bx, by, x1, y1) * _cross(ax, ay, bx, by, x2, y2) <= 0:
             return True
     return False
+
+
+def in_holes(holes: list, x: float, y: float) -> bool:
+    """Le point est-il dans un des trous du sol (`{"x", "y", "w", "h"}` en cases) ?"""
+    return any(h["x"] <= x <= h["x"] + h["w"] and h["y"] <= y <= h["y"] + h["h"] for h in holes)
 
 
 def seen_by_any(viewers: list[tuple[float, float]], x: float, y: float, segments: list[Segment]) -> bool:

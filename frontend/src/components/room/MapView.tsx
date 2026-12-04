@@ -15,9 +15,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Separator } from "@/components/ui/separator";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { insidePolygon, visibilityPolygon, type Point, type Segment } from "@/lib/vision";
+import { clipToRect, insidePolygon, visibilityPolygon, type Point, type Segment } from "@/lib/vision";
 import { RING_COLORS } from "./InstanceCard";
-import type { Measure3D } from "./MapScene3D"; // type seul : Three.js reste dans le morceau chargé à la demande
+import type { Measure3D, Token3D } from "./MapScene3D"; // type seul : Three.js reste dans le morceau chargé à la demande
 import { COLORS as STATUS_COLORS } from "./StatusTags";
 
 /** Signal éphémère sur la carte (`room.ping`) : qui l'a lancé dit sa couleur. */
@@ -45,8 +45,13 @@ type Props = {
   onVolumes?: (volumes: MapVolume[]) => void;
   /** MJ : remplacer les trous dessinés dans la carte. Absent : pas d'outil « Trou ». */
   onHoles?: (holes: MapHole[]) => void;
-  /** Le bâtiment de la carte (elle comprise) : les autres étages sont empilés, translucides, dans la vue 3D. */
+  /** Le bâtiment de la carte (elle comprise) : les autres étages sont empilés, translucides, dans la vue 3D ; celui
+   * du dessous se voit par les trous, en 2D aussi. */
   floors?: MapSummary[];
+  /** Derniers pions reçus (`room.tokens`) des cartes, par id : ceux des autres étages, tenus à jour. */
+  floorTokens?: Record<number, MapToken[]>;
+  /** Change quand un autre étage change (porte, trou...) : on le relit. */
+  floorsVersion?: number;
   /** Vue 3D éclatée : ouvrir l'étage touché. */
   onPickFloor?: (id: number) => void;
 };
@@ -69,6 +74,10 @@ const clampCell = (c: number) => Math.min(Math.max(c, CELL_MIN), CELL_MAX);
 /** Les quatre côtés d'un volume : ils bloquent la vue comme des murs (comme `app/vision.py`). */
 const volumeEdges = ({ x, y, w, h }: MapVolume): Segment[] =>
   [[x, y, x + w, y], [x + w, y, x + w, y + h], [x + w, y + h, x, y + h], [x, y + h, x, y]];
+/** Ce qui bloque la vue sur une carte : murs, portes fermées, volumes (comme `blocking_segments` du serveur). */
+const blocking = (m: RoomMap): Segment[] => [...m.walls as Segment[],
+  ...m.doors.filter((d) => d.closed).map((d) => [...d.a, ...d.b] as Segment), ...(m.volumes ?? []).flatMap(volumeEdges)];
+const NO_POLYGONS: Point[][] = [];
 const decimal = (v: number) => v.toFixed(1).replace(".", ",").replace(",0", "");
 /** Règle : cases traversées à plat (une diagonale compte pour une case), écart de hauteur s'il y en a un, et la
  * distance à vol d'oiseau. */
@@ -143,11 +152,11 @@ type Gesture =
  */
 export default function MapView({
   roomId, map, instances, isGM, canMove, onMove, onDoor, pings = [], onPing, userId, defs, onVolumes, onHoles, floors,
-  onPickFloor,
+  onPickFloor, floorTokens, floorsVersion,
 }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
-  const maskId = useId(), gridId = useId();
+  const maskId = useId(), gridId = useId(), holesId = useId(), belowMaskId = useId();
   const [cell, setCell] = useState(0); // pixels par case
   const cellRef = useRef(0);
   cellRef.current = cell;
@@ -303,14 +312,51 @@ export default function MapView({
   }, [info]);
   const fog = !isGM || playerView;
   const secret = isGM && playerView;
-  const walls = useMemo(() => [...map.walls, ...map.doors.filter((d) => d.closed).map((d) => [...d.a, ...d.b]),
-    ...(map.volumes ?? []).flatMap(volumeEdges)] as Segment[], [map.walls, map.doors, map.volumes]);
-  // Vision recalculée quand un pion est posé, pas pendant qu'on le glisse.
-  const viewers = placed.filter((t) => byId.get(t.instance_id)?.character.kind === "pj").map((t) => `${t.x},${t.y}`).join(";");
-  const seen = useMemo(() => !fog || !viewers ? [] : viewers.split(";").map((v) => {
-    const [x, y] = v.split(",").map(Number);
-    return visibilityPolygon(x, y, walls, map.width, map.height);
-  }), [fog, viewers, walls, map.width, map.height]);
+  const walls = useMemo(() => blocking(map), [map.walls, map.doors, map.volumes]);
+
+  // Autres étages du bâtiment : en 2D, on voit celui du dessous par les trous ; en 3D, ils s'empilent. Relus quand un
+  // étage tourne ou change (`floorsVersion` : portes, trous...). Leurs pions suivent les `room.tokens` (`floorTokens`).
+  const otherFloors = (floors ?? []).filter((f) => f.id !== map.id).map((f) => `${f.id}:${f.rotation}`).join(",");
+  const [floorMaps, setFloorMaps] = useState<RoomMap[]>([]);
+  useEffect(() => {
+    if (!otherFloors) return setFloorMaps([]);
+    let alive = true;
+    Promise.all(otherFloors.split(",").map((key) => api.GET("/api/rooms/{room_id}/maps/{map_id}",
+      { params: { path: { room_id: roomId, map_id: Number(key.split(":")[0]) } } }).then(({ data }) => data)))
+      .then((list) => { if (alive) setFloorMaps(list.filter((m): m is RoomMap => !!m)); });
+    return () => { alive = false; };
+  }, [otherFloors, roomId, floorsVersion]);
+  const tokensOf = (m: RoomMap) => (m.id === map.id ? placed : (floorTokens?.[m.id] ?? m.tokens).filter((t) => byId.has(t.instance_id)));
+  // Hauteur et décalage dans le bâtiment : lus dans la liste des cartes (`floors`), tenue à jour quand le MJ les change.
+  const placement = (m: MapSummary) => {
+    const s = floors?.find((f) => f.id === m.id) ?? m;
+    return { level: floorLevel(s), x: s.base_id ? s.offset_x ?? 0 : 0, z: s.base_id ? s.offset_y ?? 0 : 0 };
+  };
+  const here = placement(map);
+  const layerKey = (floors ?? []).map((f) => `${f.id}:${floorLevel(f)}:${f.offset_x}:${f.offset_y}`).join(",");
+  // Où sont les PJ, étage par étage (sans le pion qu'on glisse) : la vision n'est recalculée que s'ils bougent.
+  const pcsKey = [map, ...floorMaps].map((m) => `${m.id}=${tokensOf(m)
+    .filter((t) => byId.get(t.instance_id)!.character.kind === "pj").map((t) => `${t.x},${t.y}`).join(";")}`).join("|");
+  /** Ce que voient les PJ sur chaque étage, en coordonnées de cet étage : depuis cet étage, et d'en haut, à la
+   * verticale, par les trous de chaque étage entre les deux (comme `map_tokens` du serveur). */
+  const seenByFloor = useMemo(() => {
+    if (!fog) return new Map<number, Point[][]>();
+    const pcs = new Map(pcsKey.split("|").map((s) => {
+      const [id, list] = s.split("=");
+      return [Number(id), list ? list.split(";").map((p) => p.split(",").map(Number) as Point) : []];
+    }));
+    const building = [map, ...floorMaps].map((m) => ({ id: m.id, ...placement(m), holes: m.holes ?? [],
+      own: pcs.get(m.id)!.map(([x, y]) => visibilityPolygon(x, y, m.id === map.id ? walls : blocking(m), m.width, m.height)) }));
+    return new Map(building.map((t) => [t.id, [...t.own, ...building.filter((u) => u.level > t.level).flatMap((u) => {
+      let pieces = u.own;
+      for (const f of building.filter((f) => f.level > t.level && f.level <= u.level)) {
+        pieces = pieces.flatMap((p) => f.holes.map((h) => clipToRect(p, { ...h, x: h.x + f.x - u.x, y: h.y + f.z - u.z })))
+          .filter((p) => p.length);
+      }
+      return pieces.map((p) => p.map(([x, y]) => [x + u.x - t.x, y + u.z - t.z] as Point));
+    })]]));
+  }, [fog, pcsKey, walls, floorMaps, layerKey, map.holes]);
+  const seen = seenByFloor.get(map.id) ?? NO_POLYGONS;
   useEffect(() => {
     if (!seen.length) return;
     setExplored((prev) => {
@@ -487,7 +533,7 @@ export default function MapView({
 
   // Vue 3D : mêmes pions (déjà filtrés), même brouillard ; recalculés seulement quand ils changent.
   const tokenKey = tokens.map((t) => `${t.instance_id}:${t.x}:${t.y}`).join(";");
-  const tokens3d = useMemo(() => tokens.map((t) => {
+  const token3d = (t: MapToken): Token3D => {
     const i = byId.get(t.instance_id)!;
     const s = tokenInfo(i, defs, secret);
     return { id: t.instance_id, x: t.x, y: t.y, color: COLORS[i.character.kind],
@@ -501,36 +547,35 @@ export default function MapView({
       // La date d'envoi dans l'URL : un nouveau modèle change d'adresse (le serveur le laisse en cache).
       model: i.character.token_model_at
         ? `/api/characters/${i.character.id}/token-model?v=${encodeURIComponent(i.character.token_model_at)}` : undefined };
-  }), [tokenKey, byId, defs, secret]); // `tokens` est un nouveau tableau à chaque rendu : la clé dit s'il a vraiment changé
-  // byId change avec les instances : moniteurs et statuts à jour.
-  const volumes3d = useMemo(() => map.volumes ?? [], [map.volumes]);
-  // Autres étages du bâtiment, lus seulement en 3D. Sous le brouillard, une dalle sans plan : rien à révéler.
-  // Relue aussi quand un étage tourne (ses murs ont bougé).
-  const otherFloors = (floors ?? []).filter((f) => f.id !== map.id).map((f) => `${f.id}:${f.rotation}`).join(",");
-  const [floorMaps, setFloorMaps] = useState<RoomMap[]>([]);
-  useEffect(() => {
-    if (view !== "3d" || !otherFloors) return setFloorMaps([]);
-    let alive = true;
-    Promise.all(otherFloors.split(",").map((key) => api.GET("/api/rooms/{room_id}/maps/{map_id}",
-      { params: { path: { room_id: roomId, map_id: Number(key.split(":")[0]) } } }).then(({ data }) => data)))
-      .then((list) => { if (alive) setFloorMaps(list.filter((m): m is RoomMap => !!m)); });
-    return () => { alive = false; };
-  }, [view, otherFloors, roomId]);
-  // Hauteur et décalage dans le bâtiment : lus dans la liste des cartes (`floors`), tenue à jour quand le MJ les change.
-  const placement = (m: MapSummary) => {
-    const s = floors?.find((f) => f.id === m.id) ?? m;
-    return { level: floorLevel(s), x: s.base_id ? s.offset_x ?? 0 : 0, z: s.base_id ? s.offset_y ?? 0 : 0 };
   };
-  const here = placement(map);
-  const layerKey = (floors ?? []).map((f) => `${f.id}:${floorLevel(f)}:${f.offset_x}:${f.offset_y}`).join(",");
+  // `tokens` est un nouveau tableau à chaque rendu : la clé dit s'il a vraiment changé ; byId change avec les
+  // instances : moniteurs et statuts à jour.
+  const tokens3d = useMemo(() => tokens.map(token3d), [tokenKey, byId, defs, secret]);
+  const volumes3d = useMemo(() => map.volumes ?? [], [map.volumes]);
+  /** Pions d'un autre étage montrés : le serveur filtre déjà pour les joueurs ; le MJ en vue des joueurs, comme lui. */
+  const shownOn = (m: RoomMap) => tokensOf(m).filter((t) => {
+    const i = byId.get(t.instance_id)!;
+    return !secret || i.character.kind === "pj"
+      || (i.visibility !== "cache" && (seenByFloor.get(m.id) ?? []).some((p) => insidePolygon([t.x, t.y], p)));
+  });
+  const exploredOf = (m: RoomMap) => loadExplored(exploredKey(roomId, m.id) + (m.rotation ? `.${m.rotation}` : ""))
+    .map(parsePoints);
+  const floorTokensKey = floorMaps.map((m) => `${m.id}:${tokensOf(m).map((t) => `${t.instance_id},${t.x},${t.y}`).join(";")}`).join("|");
   const layers3d = useMemo(() => floorMaps.map((m) => {
     const at = placement(m);
     return { id: m.id, y: at.level - here.level, x: at.x - here.x, z: at.z - here.z, width: m.width, height: m.height,
-      rotation: m.rotation ?? 0, holes: m.holes ?? [],
-      imageUrl: fog ? undefined : `/api/rooms/${roomId}/maps/${m.id}/image`,
-      walls: fog ? [] : m.walls as Segment[], volumes: fog ? [] : m.volumes ?? [] };
-  // pas `map` : il change à chaque pion déplacé, les textures se rechargeraient ; `layerKey` dit si un étage a bougé
-  }), [floorMaps, fog, layerKey, roomId]);
+      rotation: m.rotation ?? 0, holes: m.holes ?? [], imageUrl: `/api/rooms/${roomId}/maps/${m.id}/image`,
+      walls: m.walls as Segment[], volumes: m.volumes ?? [], tokens: shownOn(m).map(token3d),
+      fog: fog ? { seen: seenByFloor.get(m.id) ?? [], explored: exploredOf(m) } : null };
+  // pas `map` : il change à chaque pion déplacé ; `layerKey` dit si un étage a bougé, `floorTokensKey` si ses pions ont bougé
+  }), [floorMaps, fog, layerKey, roomId, seenByFloor, floorTokensKey, byId, defs, secret]);
+  // L'étage juste en dessous : en 2D, on le voit par les trous, décalé comme dans le bâtiment.
+  const below = floorMaps.filter((m) => placement(m).level < here.level)
+    .sort((a, b) => placement(b).level - placement(a).level)[0];
+  const belowExplored = useMemo(() => (below && fog
+    ? loadExplored(exploredKey(roomId, below.id) + (below.rotation ? `.${below.rotation}` : "")) : []),
+  [below?.id, below?.rotation, fog, roomId]);
+  const belowAt = below && { ...placement(below), seen: seenByFloor.get(below.id) ?? NO_POLYGONS, tokens: shownOn(below) };
   const holes3d = useMemo(() => map.holes ?? [], [map.holes]);
   const fog3d = useMemo(() => fog ? { seen, explored: explored.map(parsePoints) } : null, [fog, seen, explored]);
   const walls3d = useMemo(() => map.walls as Segment[], [map.walls]);
@@ -608,6 +653,42 @@ export default function MapView({
               <rect width={W} height={H} fill={`url(#${gridId})`} pointerEvents="none" />
             </>
           )}
+          {/* L'étage du dessous, vu par les trous : son image, son brouillard (ce que les PJ y voient, d'en bas ou d'en
+              haut), ses pions ; un voile dit qu'il est plus bas. shortcut: un seul étage, pas celui d'encore en dessous. */}
+          {below && belowAt && (map.holes ?? []).length > 0 && (
+            <g clipPath={`url(#${holesId})`} pointerEvents="none">
+              <clipPath id={holesId}>
+                {(map.holes ?? []).map((r, n) => <rect key={n} x={r.x} y={r.y} width={r.w} height={r.h} />)}
+              </clipPath>
+              <rect width={W} height={H} fill="#0a0a0a" />
+              <g transform={`translate(${belowAt.x - here.x} ${belowAt.z - here.z})`}>
+                <image href={`/api/rooms/${roomId}/maps/${below.id}/image`} preserveAspectRatio="none"
+                  width={(below.rotation ?? 0) % 180 ? below.height : below.width}
+                  height={(below.rotation ?? 0) % 180 ? below.width : below.height}
+                  transform={imageTransform(below.rotation ?? 0, below.width, below.height)} />
+                {fog && (
+                  <>
+                    <mask id={belowMaskId}>
+                      <rect width={below.width} height={below.height} fill="white" />
+                      <g opacity={0.45}>{belowExplored.map((p) => <polygon key={p} points={p} fill="black" />)}</g>
+                      {belowAt.seen.map((p, n) => <polygon key={n} points={svgPoints(p)} fill="black" />)}
+                    </mask>
+                    <rect width={below.width} height={below.height} fill="black" mask={`url(#${belowMaskId})`} />
+                  </>
+                )}
+                {belowAt.tokens.map((t) => {
+                  const i = byId.get(t.instance_id)!;
+                  return (
+                    <g key={t.instance_id} transform={`translate(${t.x} ${t.y})`} opacity={i.visibility === "cache" ? 0.5 : 1}>
+                      <circle r={0.36} fill={COLORS[i.character.kind]} stroke="white" strokeWidth={0.05} />
+                      <text fontSize={0.26} textAnchor="middle" dominantBaseline="central" fill="white">{tokenLabel(i)}</text>
+                    </g>
+                  );
+                })}
+              </g>
+              <rect width={W} height={H} fill="black" opacity={0.3} />
+            </g>
+          )}
           {map.doors.map((d) => (
             <g key={d.id} className={cn(isGM && !measuring && "cursor-pointer")}
               onClick={isGM && !measuring ? (e) => { e.stopPropagation(); if (!swallowClick.current) onDoor(d.id, !d.closed); swallowClick.current = false; } : undefined}>
@@ -627,9 +708,9 @@ export default function MapView({
                 ↑{String(v.height).replace(".", ",")}</text>
             </g>
           ))}
-          {/* Trous : assombris, bord en tirets ; le plan reste lisible dessous (en 2D, l'étage du dessous n'est pas dessiné). */}
+          {/* Trous : bord en tirets ; l'étage du dessous s'y voit, sinon assombris (le plan reste lisible). */}
           {(map.holes ?? []).map((r, n) => (
-            <rect key={n} x={r.x} y={r.y} width={r.w} height={r.h} pointerEvents="none" fill="rgba(0,0,0,0.45)"
+            <rect key={n} x={r.x} y={r.y} width={r.w} height={r.h} pointerEvents="none" fill={below ? "none" : "rgba(0,0,0,0.45)"}
               stroke="#a78bfa" strokeWidth={px * 2} strokeDasharray={`${px * 6} ${px * 4}`} />
           ))}
           {sketch && (
@@ -644,6 +725,8 @@ export default function MapView({
                 <rect width={W} height={H} fill="white" />
                 <g opacity={0.45}>{explored.map((p) => <polygon key={p} points={p} fill="black" />)}</g>
                 {seen.map((p, n) => <polygon key={n} points={svgPoints(p)} fill="black" />)}
+                {/* Dans les trous, l'étage du dessous a son propre brouillard. */}
+                {below && (map.holes ?? []).map((r, n) => <rect key={n} x={r.x} y={r.y} width={r.w} height={r.h} fill="black" />)}
               </mask>
               <rect width={W} height={H} fill="black" mask={`url(#${maskId})`} pointerEvents="none" />
             </>

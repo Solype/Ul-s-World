@@ -17,14 +17,15 @@ en jeu arrive hors groupe, à la fin.
 """
 
 import secrets
+from collections.abc import Callable
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, object_session
 
 from app.api.deps import current_user, room_or_404
 from app.db import get_session
-from app.models import Character, CharacterInstance, Room, RoomCharacter, RoomGroup, RoomMap, User
+from app.models import Character, CharacterInstance, MapToken, Room, RoomCharacter, RoomGroup, RoomMap, User
 from app.realtime.manager import manager, room_channel
 from app.rules.catalogs import CATALOGS, GodResourceDef
 from app.rules.damage import damage_after_armor
@@ -52,7 +53,7 @@ from app.schemas import (
     TokenRead,
     VisibilityUpdate,
 )
-from app.vision import blocking_segments, seen_by_any
+from app.vision import blocking_segments, in_holes, seen_by_any
 
 router = APIRouter(prefix="/rooms", tags=["instances"])
 
@@ -136,16 +137,49 @@ def _player_event(instance: CharacterInstance) -> dict:
     return {"type": "room.instance", "instance": read_instance(instance, gm_view=False).model_dump(mode="json")}
 
 
+def _is_pc(t: MapToken) -> bool:
+    return t.instance.link.character.kind == CharacterKind.PJ
+
+
+def _level(m: RoomMap) -> float:
+    return m.elevation if m.base_id else 0
+
+
+def _offset(m: RoomMap) -> tuple[float, float]:
+    return (m.offset_x, m.offset_y) if m.base_id else (0, 0)
+
+
+def _seen_from_above(m: RoomMap) -> Callable[[float, float], bool]:
+    """Vision verticale : un point de `m` est vu d'un étage plus haut si un PJ de cet étage voit l'endroit au-dessus
+    et que chaque étage entre les deux (celui du PJ compris) y a un trou. Un point s'y repère par le décalage des
+    étages sur la base. shortcut: à la verticale seulement (pas en biais par le bord du trou)."""
+    session = object_session(m)
+    base_id = m.base_id or m.id
+    floors = session.scalars(select(RoomMap).where(RoomMap.room_id == m.room_id,
+                                                   or_(RoomMap.id == base_id, RoomMap.base_id == base_id))).all()
+    above = [u for u in floors if _level(u) > _level(m) and any(_is_pc(t) for t in u.tokens)]
+    views = [(u, [f for f in floors if _level(m) < _level(f) <= _level(u)], [(t.x, t.y) for t in u.tokens if _is_pc(t)],
+              blocking_segments(u.walls, u.doors, u.volumes or [])) for u in above]
+    mx, my = _offset(m)
+
+    def seen(x: float, y: float) -> bool:
+        at = lambda f: (x + mx - _offset(f)[0], y + my - _offset(f)[1])  # noqa: E731
+        return any(all(in_holes(f.holes or [], *at(f)) for f in through) and seen_by_any(viewers, *at(u), segments)
+                   for u, through, viewers, segments in views)
+    return seen
+
+
 def map_tokens(m: RoomMap, gm_view: bool) -> list[TokenRead]:
     """Pions d'une carte. Le MJ les a tous ; un joueur, les PJ et les personnages visibles qu'un PJ voit
-    (vision de groupe, `app/vision.py`). Un pion caché ou hors de vue n'est pas envoyé."""
+    (vision de groupe, `app/vision.py`), de son étage ou d'en haut par un trou. Un pion caché ou hors de vue n'est
+    pas envoyé."""
     placed = sorted(m.tokens, key=lambda t: (t.instance.position, t.instance_id))
-    is_pc = lambda t: t.instance.link.character.kind == CharacterKind.PJ  # noqa: E731
     if not gm_view:
         segments = blocking_segments(m.walls, m.doors, m.volumes or [])
-        viewers = [(t.x, t.y) for t in placed if is_pc(t)]
-        placed = [t for t in placed if is_pc(t) or (
-            visible_to_players(t.instance) and seen_by_any(viewers, t.x, t.y, segments))]
+        viewers = [(t.x, t.y) for t in placed if _is_pc(t)]
+        from_above = _seen_from_above(m)
+        placed = [t for t in placed if _is_pc(t) or (visible_to_players(t.instance) and (
+            seen_by_any(viewers, t.x, t.y, segments) or from_above(t.x, t.y)))]
     return [TokenRead(instance_id=t.instance_id, x=t.x, y=t.y) for t in placed]
 
 

@@ -17,12 +17,14 @@ export type Token3D = {
 };
 /** Bloc dessiné par le MJ, en cases. */
 export type Volume3D = { x: number; y: number; w: number; h: number; height: number };
-/** Autre étage du bâtiment, `y` cases au-dessus (ou au-dessous) de celui qu'on regarde. Sans `imageUrl` (brouillard
- * des joueurs) : une simple dalle, pour ne rien révéler du plan. */
+/** Autre étage du bâtiment, `y` cases au-dessus (ou au-dessous) de celui qu'on regarde. */
 export type Layer3D = {
-  id: number; y: number; width: number; height: number; imageUrl?: string; walls: Segment[]; volumes: Volume3D[];
+  id: number; y: number; width: number; height: number; imageUrl: string; walls: Segment[]; volumes: Volume3D[];
   /** Décalage sur l'étage regardé, en cases ; quart de tour de son image ; trous de son sol. */
   x: number; z: number; rotation: number; holes: Hole3D[];
+  /** Son brouillard (null : tout voir), en coordonnées de sa carte ; ses pions, déjà filtrés. */
+  fog: { seen: Point[][]; explored: Point[][] } | null;
+  tokens: Token3D[];
 };
 /** Trou dans le sol (cage d'escalier, balcon), en cases. */
 export type Hole3D = { x: number; y: number; w: number; h: number };
@@ -254,18 +256,9 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   }
 
   // Brouillard : une texture posée juste au-dessus du sol, redessinée quand la vision change.
-  const fogScale = Math.min(FOG_PX, FOG_MAX / Math.max(W, H));
-  const fogCanvas = document.createElement("canvas");
-  fogCanvas.width = Math.ceil(W * fogScale);
-  fogCanvas.height = Math.ceil(H * fogScale);
-  const fogTexture = keep(new THREE.CanvasTexture(fogCanvas));
-  const fogMesh = new THREE.Mesh(keep(new THREE.PlaneGeometry(W, H)),
-    keep(new THREE.MeshBasicMaterial({ map: fogTexture, transparent: true, depthWrite: false })));
-  fogMesh.rotation.x = -Math.PI / 2;
-  fogMesh.position.set(center.x, 0.02, center.z);
-  fogMesh.renderOrder = 1;
-  fogMesh.visible = false;
-  scene.add(fogMesh);
+  const mainFog = fogOverlay(W, H);
+  mainFog.mesh.visible = false;
+  scene.add(mainFog.mesh);
 
   const box = keep(new THREE.BoxGeometry(1, 1, 1));
   const wallMaterial = keep(new THREE.MeshLambertMaterial({ color: "#ffffff" }));
@@ -307,7 +300,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     if (c instanceof THREE.Mesh || c instanceof THREE.Sprite || c instanceof THREE.LineSegments) {
       if (c.geometry !== box && c.geometry !== flame && c.geometry !== edges) c.geometry.dispose();
       const m = c.material as THREE.Material & { map?: THREE.Texture | null };
-      m.map?.dispose();
+      if (!m.map?.userData.shared) m.map?.dispose(); // l'image d'un étage sert à chaque redessin : gardée
       m.dispose();
     }
     c.children.forEach(release);
@@ -344,9 +337,23 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     render();
   }
 
-  /** Les autres étages : leur sol (ou une dalle sombre), leurs murs et volumes, translucides. En coupe, seulement
-   * l'étage juste au-dessous (les étages du dessus cacheraient celui qu'on regarde) ; en vue éclatée, tous, écartés,
-   * et on touche un étage pour l'ouvrir. `userData.realY` : sa vraie hauteur, pour la règle. */
+  // Images des étages : chargées une fois (les étages se redessinent à chaque pion qui bouge).
+  const layerTextures = new Map<string, THREE.Texture>();
+  const layerTexture = (url: string) => {
+    let t = layerTextures.get(url);
+    if (!t) {
+      t = new THREE.TextureLoader().load(url, () => render());
+      t.colorSpace = THREE.SRGBColorSpace;
+      t.userData.shared = true;
+      layerTextures.set(url, t);
+    }
+    return t;
+  };
+
+  /** Les autres étages : leur sol, leurs murs, volumes et pions, translucides. En coupe, seulement l'étage juste
+   * au-dessous (les étages du dessus cacheraient celui qu'on regarde) ; en vue éclatée, tous, écartés, et on touche un
+   * étage pour l'ouvrir. Sous le brouillard, chacun le sien : ce que les PJ y voient, de cet étage ou d'en haut par
+   * les trous. `userData.realY` : sa vraie hauteur, pour la règle. */
   let lastFraming = "false:0"; // au départ : l'étage seul, cadré par `resize`
   function setLayers(layers: Layer3D[], exploded: boolean) {
     clear(layerGroup);
@@ -375,23 +382,37 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
       level.position.set(l.x, exploded ? l.y * EXPLODE : l.y, l.z);
       level.userData = { floorId: l.id, realY: l.y };
       layerGroup.add(level);
-      const opacity = l.y > 0 ? (exploded ? 0.35 : 0.22) : exploded ? 0.8 : 0.5;
+      // L'étage du dessous presque net : on le regarde par les trous.
+      const opacity = l.y > 0 ? (exploded ? 0.35 : 0.22) : exploded ? 0.85 : 0.8;
       const ghost = () => new THREE.MeshLambertMaterial({ color: plan ? "#57534e" : "#8b8276", transparent: true, opacity, depthWrite: false });
-      const floorMaterial = new THREE.MeshLambertMaterial({ color: l.imageUrl && !plan ? "#ffffff" : plan ? FLOOR : "#1f2937",
+      const floorMaterial = new THREE.MeshLambertMaterial({ color: plan ? FLOOR : "#ffffff",
         transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide });
-      if (l.imageUrl && !plan) {
-        floorMaterial.map = new THREE.TextureLoader().load(l.imageUrl, () => render());
-        floorMaterial.map.colorSpace = THREE.SRGBColorSpace;
-      }
+      if (!plan) floorMaterial.map = layerTexture(l.imageUrl);
       const floor = new THREE.Mesh(floorGeometry(l.width, l.height, l.holes, l.rotation), floorMaterial);
       floor.name = "floor";
       level.add(floor);
-      if (l.walls.length) {
-        const walls = new THREE.InstancedMesh(box, ghost(), l.walls.length);
-        l.walls.forEach((s, i) => walls.setMatrixAt(i, segmentMatrix(...s, WALL_H, WALL_T)));
-        level.add(walls);
+      // Sous le brouillard, comme sur l'étage regardé : un mur ou un volume seulement si un de ses côtés a été vu.
+      const walls = l.walls.filter((s) => wallState(s, l.fog) !== "hidden");
+      if (walls.length) {
+        const mesh = new THREE.InstancedMesh(box, ghost(), walls.length);
+        walls.forEach((s, i) => mesh.setMatrixAt(i, segmentMatrix(...s, WALL_H, WALL_T)));
+        level.add(mesh);
       }
-      for (const v of l.volumes) level.add(volumeMesh(v, ghost()));
+      for (const v of l.volumes) {
+        const x2 = v.x + v.w, y2 = v.y + v.h;
+        const sides: Segment[] = [[v.x, v.y, x2, v.y], [x2, v.y, x2, y2], [x2, y2, v.x, y2], [v.x, y2, v.x, v.y]];
+        if (sides.some((s) => wallState(s, l.fog) !== "hidden")) level.add(volumeMesh(v, ghost()));
+      }
+      if (l.fog) {
+        const fog = fogOverlay(l.width, l.height);
+        fog.draw(l.fog, l.holes);
+        level.add(fog.mesh);
+      }
+      for (const t of l.tokens) {
+        const figure = tokenFigure(t);
+        figure.position.set(t.x, 0, t.y);
+        level.add(figure);
+      }
     }
     render();
   }
@@ -459,60 +480,52 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   function setTokens(tokens: Token3D[]) {
     clear(tokenGroup);
     for (const t of tokens) {
-      const g = new THREE.Group();
+      const g = tokenFigure(t);
       // Un pion en cours de glisser garde sa place sous le doigt, même si une mise à jour arrive entre-temps.
       if (dragging?.id === t.id) g.position.copy(dragging.at);
       else g.position.set(t.x, 0, t.y);
       g.userData = { tokenId: t.id, movable: t.movable };
-      const material = () => new THREE.MeshLambertMaterial({ color: t.color, transparent: t.hidden, opacity: t.hidden ? 0.5 : 1 });
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.42, 0.1, 32), material());
-      base.position.y = 0.05;
-      // Le pion 3D du joueur s'il est chargé, sinon la figurine de couleur (le temps du chargement, ou s'il est illisible).
-      const model = t.model ? models.get(t.model) : undefined;
-      let body: THREE.Object3D;
-      if (model) {
-        body = cloneModel(model);
-        body.userData.shared = true;
-      } else {
-        body = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.35, 6, 16), material());
-        body.position.y = 0.1 + 0.2 + 0.175;
-        body.castShadow = true;
-      }
-      if (t.model && !models.has(t.model)) void loadModel(t.model).then(() => { if (!disposed) setTokens(props.current.tokens); });
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.41, 0.03, 8, 40),
-        new THREE.MeshBasicMaterial({ color: "#ffffff" }));
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.1;
-      ring.name = "ring";
-      base.castShadow = true;
-      if (dragging?.id === t.id) ring.material.color.set("#facc15");
-      g.add(base, body, ring, labelSprite(t));
+      if (dragging?.id === t.id) (g.getObjectByName("ring") as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>).material.color.set("#facc15");
       tokenGroup.add(g);
     }
     render();
   }
 
-  function setFog(fog: Props["fog"]) {
-    fogMesh.visible = !!fog;
-    if (fog) {
-      const ctx = fogCanvas.getContext("2d")!;
-      ctx.globalCompositeOperation = "source-over";
-      ctx.fillStyle = "#000";
-      ctx.fillRect(0, 0, fogCanvas.width, fogCanvas.height);
-      // Comme le masque de la vue 2D : déjà vu à moitié sombre, vu maintenant en clair.
-      ctx.globalCompositeOperation = "destination-out";
-      const fill = (poly: Point[], alpha: number) => {
-        ctx.globalAlpha = alpha;
-        ctx.beginPath();
-        poly.forEach(([x, y], i) => (i ? ctx.lineTo(x * fogScale, y * fogScale) : ctx.moveTo(x * fogScale, y * fogScale)));
-        ctx.closePath();
-        ctx.fill();
-      };
-      fog.explored.forEach((p) => fill(p, 0.45));
-      fog.seen.forEach((p) => fill(p, 1));
-      ctx.globalAlpha = 1;
-      fogTexture.needsUpdate = true;
+  /** Figurine d'un pion : socle, corps (son modèle 3D une fois chargé), anneau, étiquette. L'appelant la place. */
+  function tokenFigure(t: Token3D) {
+    const g = new THREE.Group();
+    const material = () => new THREE.MeshLambertMaterial({ color: t.color, transparent: t.hidden, opacity: t.hidden ? 0.5 : 1 });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.42, 0.1, 32), material());
+    base.position.y = 0.05;
+    // Le pion 3D du joueur s'il est chargé, sinon la figurine de couleur (le temps du chargement, ou s'il est illisible).
+    const model = t.model ? models.get(t.model) : undefined;
+    let body: THREE.Object3D;
+    if (model) {
+      body = cloneModel(model);
+      body.userData.shared = true;
+    } else {
+      body = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.35, 6, 16), material());
+      body.position.y = 0.1 + 0.2 + 0.175;
+      body.castShadow = true;
     }
+    if (t.model && !models.has(t.model)) void loadModel(t.model).then(() => {
+      if (disposed) return;
+      setTokens(props.current.tokens);
+      setLayers(props.current.layers, props.current.exploded);
+    });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.41, 0.03, 8, 40),
+      new THREE.MeshBasicMaterial({ color: "#ffffff" }));
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.1;
+    ring.name = "ring";
+    base.castShadow = true;
+    g.add(base, body, ring, labelSprite(t));
+    return g;
+  }
+
+  function setFog(fog: Props["fog"]) {
+    mainFog.mesh.visible = !!fog;
+    if (fog) mainFog.draw(fog, props.current.holes);
     render();
   }
 
@@ -775,7 +788,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     setHoles(holes: Hole3D[]) {
       ground.geometry.dispose();
       ground.geometry = floorGeometry(W, H, holes, rotation);
-      render();
+      setFog(props.current.fog); // les trous restent clairs : l'étage du dessous y a son brouillard
     },
     dispose() {
       ground.geometry.dispose();
@@ -797,6 +810,8 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
       clear(lightGroup);
       clear(volumeGroup);
       clear(layerGroup);
+      release(mainFog.mesh);
+      layerTextures.forEach((t) => t.dispose());
       wallMesh?.dispose();
       disposables.forEach((d) => d.dispose());
       renderer.dispose();
@@ -821,6 +836,43 @@ function loadModel(url: string): Promise<void> {
 }
 
 /** Ramène le modèle à la taille d'une figurine : 0,9 case de haut au plus, 0,75 de large, posé sur le socle. */
+/** Brouillard d'un étage : une texture posée juste au-dessus de son sol (coordonnées de sa carte), redessinée quand la
+ * vision change. Comme le masque de la vue 2D : déjà vu à moitié sombre, vu maintenant en clair. Les trous restent
+ * clairs : on y voit l'étage du dessous, qui a son propre brouillard. */
+function fogOverlay(W: number, H: number) {
+  const scale = Math.min(FOG_PX, FOG_MAX / Math.max(W, H));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(W * scale);
+  canvas.height = Math.ceil(H * scale);
+  const texture = new THREE.CanvasTexture(canvas);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(W, H),
+    new THREE.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false }));
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(W / 2, 0.02, H / 2);
+  mesh.renderOrder = 1;
+  const draw = (fog: { seen: Point[][]; explored: Point[][] }, holes: Hole3D[]) => {
+    const ctx = canvas.getContext("2d")!;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.globalCompositeOperation = "destination-out";
+    const fill = (poly: Point[], alpha: number) => {
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      poly.forEach(([x, y], i) => (i ? ctx.lineTo(x * scale, y * scale) : ctx.moveTo(x * scale, y * scale)));
+      ctx.closePath();
+      ctx.fill();
+    };
+    fog.explored.forEach((p) => fill(p, 0.45));
+    fog.seen.forEach((p) => fill(p, 1));
+    ctx.globalAlpha = 1;
+    holes.forEach((h) => ctx.fillRect(h.x * scale, h.y * scale, h.w * scale, h.h * scale));
+    texture.needsUpdate = true;
+  };
+  return { mesh, draw };
+}
+
 function fitModel(model: THREE.Object3D) {
   const bounds = new THREE.Box3().setFromObject(model);
   const size = bounds.getSize(new THREE.Vector3());

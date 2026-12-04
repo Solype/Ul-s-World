@@ -299,7 +299,6 @@ def move_token(room_id: int, map_id: int, instance_id: int, payload: TokenMove, 
     if payload.x is not None and not (0 <= payload.x <= m.width and 0 <= payload.y <= m.height):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Pion hors de la carte")
     token = next((t for t in m.tokens if t.instance_id == instance_id), None)
-    left: list[RoomMap] = []
     if payload.x is None:
         if token is not None:
             m.tokens.remove(token)
@@ -308,13 +307,13 @@ def move_token(room_id: int, map_id: int, instance_id: int, payload: TokenMove, 
             stale = next((t for t in other.tokens if t.instance_id == instance_id), None)
             if other is not m and stale is not None:
                 other.tokens.remove(stale)
-                left.append(other)
         if token is None:
             m.tokens.append(MapToken(instance=instance, x=payload.x, y=payload.y))
         else:
             token.x, token.y = payload.x, payload.y
     session.commit()
-    for changed in [m, *left]:
+    # Tout le bâtiment : un PJ qui bouge change ce qu'on voit des étages du dessous (vision par les trous).
+    for changed in _building(room, m):
         push_tokens(background, changed, room)
     return map_tokens(m, gm_view=room.gm_id == user.id)
 

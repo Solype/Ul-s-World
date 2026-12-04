@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { toast } from "sonner";
 import {
   api, type Character, type ChatMessage, type Instance, type InstanceVisibility, type Room, type RoomCharacter, type RoomGroup,
-  type MapHole, type MapSummary, type MapUpdate, type MapVolume, type RoomMap, type UserPublic,
+  type MapHole, type MapSummary, type MapToken, type MapUpdate, type MapVolume, type RoomMap, type UserPublic,
 } from "@/api/client";
 import { useUser } from "@/auth/AuthContext";
 import type { DamageInput } from "@/components/room/DamagePopover";
@@ -70,6 +70,9 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
   const [deletingMap, setDeletingMap] = useState(false);
   // Pings reçus sur la carte regardée, effacés après quelques secondes.
   const [pings, setPings] = useState<(MapPingMark & { mapId: number })[]>([]);
+  // Les autres étages du bâtiment : leurs derniers pions reçus, et un compteur qui change quand l'un d'eux change.
+  const [floorTokens, setFloorTokens] = useState<Record<number, MapToken[]>>({});
+  const [floorsVersion, setFloorsVersion] = useState(0);
   const pingKey = useRef(0);
   const [view, setView] = useState<"plaquettes" | "carte">("plaquettes");
   const [confirm, setConfirm] = useState<"leave" | "delete" | null>(null);
@@ -327,7 +330,15 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
     if (event.type === "room.characters") { refreshCharacters(); loadInstances(); loadMap(); }
     if (event.type === "room.maps") loadMaps();
     if (event.type === "room.map" && event.id === mapId) loadMap();
-    if (event.type === "room.tokens") setMap((m) => m && m.id === event.map_id ? { ...m, tokens: event.tokens } : m);
+    if (event.type === "room.map" && event.id !== mapId) {
+      // Relu en entier (pions compris) : ses derniers pions reçus ne tiennent plus (porte, trou...).
+      setFloorTokens(({ [event.id]: _, ...rest }) => rest);
+      setFloorsVersion((v) => v + 1);
+    }
+    if (event.type === "room.tokens") {
+      setMap((m) => m && m.id === event.map_id ? { ...m, tokens: event.tokens } : m);
+      setFloorTokens((all) => ({ ...all, [event.map_id]: event.tokens }));
+    }
     if (event.type === "room.ping" && event.map_id === mapId) {
       const key = ++pingKey.current;
       setPings((list) => [...list.slice(-9), { key, mapId: event.map_id, x: event.x, y: event.y, fromGM: event.user_id === room?.gm.id }]);
@@ -477,7 +488,8 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
               <MapView key={`${map.id}.${map.rotation}`} roomId={id} map={map} instances={instances} isGM={isGM} onMove={moveToken}
                 onDoor={setDoor} canMove={(i) => isGM || i.character.kind === "pj"}
                 pings={pings.filter((p) => p.mapId === map.id)} onPing={sendPing} userId={user.id} defs={rules?.monitors}
-                onVolumes={isGM ? setVolumes : undefined} onHoles={isGM ? setHoles : undefined} floors={floors} onPickFloor={setMapId} />
+                onVolumes={isGM ? setVolumes : undefined} onHoles={isGM ? setHoles : undefined} floors={floors} onPickFloor={setMapId}
+                floorTokens={floorTokens} floorsVersion={floorsVersion} />
             )}
           </TabsContent>
           <TabsContent value="plaquettes" className="flex flex-col gap-3">

@@ -277,3 +277,27 @@ def test_holes_and_floor_offsets(on_map):
     [floor] = [m for m in listed if m["id"] == upstairs]
     assert (floor["offset_x"], floor["offset_y"]) == (1.5, -2)
     assert gm.patch(f"/api/rooms/{room}/maps/{upstairs}", json={"offset_x": 900}).status_code == 422
+
+
+def test_pcs_see_the_floor_below_through_holes(on_map):
+    gm, alice, bob, room, pc, wolf = on_map["gm"], on_map["alice"], on_map["bob"], on_map["room"], on_map["pc"], on_map["wolf"]
+    maps = f"/api/rooms/{room}/maps"
+    crypt_url = on_map["url"]
+    upstairs = gm.post(f"{maps}?name=Étage", json=_uvtt()).json()["id"]
+    up_url = f"{maps}/{upstairs}"
+    gm.patch(up_url, json={"base_id": gm.get(crypt_url).json()["id"], "elevation": 3})
+    # Le PJ monte, à gauche du mur de l'étage ; le loup, en bas, juste sous l'endroit du futur trou.
+    alice.put(f"{up_url}/tokens/{pc}", json={"x": 2.5, "y": 5.5})
+    gm.put(on_map["token"](wolf), json={"x": 2.5, "y": 2.5})
+    assert wolf not in _ids(bob, crypt_url)  # pas de trou : le plancher cache la crypte
+    gm.put(f"{up_url}/holes", json={"holes": [{"x": 1, "y": 1, "w": 2, "h": 2}]})
+    assert wolf in _ids(bob, crypt_url)
+    # Pas sous le trou : pas vu.
+    gm.put(on_map["token"](wolf), json={"x": 3.5, "y": 2.5})
+    assert wolf not in _ids(bob, crypt_url)
+    # L'étage décalé d'une case : le trou est maintenant au-dessus du loup.
+    gm.patch(up_url, json={"offset_x": 1})
+    assert wolf in _ids(bob, crypt_url)
+    # Le PJ derrière le mur de l'étage ne voit plus l'endroit du trou.
+    alice.put(f"{up_url}/tokens/{pc}", json={"x": 7.5, "y": 2.5})
+    assert wolf not in _ids(bob, crypt_url)
