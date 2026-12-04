@@ -1,5 +1,5 @@
 import {
-  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Boxes, ChevronsDown, ChevronsUp, Eye, EyeOff, Grid3x3, Layers,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Boxes, ChevronsDown, ChevronsUp, Eye, EyeOff, Grid3x3, Image as ImageIcon, Layers,
   LocateFixed, Map as MapIcon, Maximize, Maximize2, Minimize, RotateCcw, RotateCw, Ruler, SquareDashed, Trash2, Upload,
   X, ZoomIn, ZoomOut,
 } from "lucide-react";
@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { cn } from "@/lib/utils";
 import { insidePolygon, visibilityPolygon, type Point, type Segment } from "@/lib/vision";
 import { RING_COLORS } from "./InstanceCard";
+import type { Measure3D } from "./MapScene3D"; // type seul : Three.js reste dans le morceau chargé à la demande
 import { COLORS as STATUS_COLORS } from "./StatusTags";
 
 /** Signal éphémère sur la carte (`room.ping`) : qui l'a lancé dit sa couleur. */
@@ -44,6 +45,8 @@ type Props = {
   onHoles?: (holes: MapHole[]) => void;
   /** Le bâtiment de la carte (elle comprise) : les autres étages sont empilés, translucides, dans la vue 3D. */
   floors?: MapSummary[];
+  /** Vue 3D éclatée : ouvrir l'étage touché. */
+  onPickFloor?: (id: number) => void;
 };
 
 const COLORS: Record<CharacterKind, string> = { pj: "#2563eb", pnj: "#d97706", monstre: "#dc2626" };
@@ -64,6 +67,14 @@ const clampCell = (c: number) => Math.min(Math.max(c, CELL_MIN), CELL_MAX);
 /** Les quatre côtés d'un volume : ils bloquent la vue comme des murs (comme `app/vision.py`). */
 const volumeEdges = ({ x, y, w, h }: MapVolume): Segment[] =>
   [[x, y, x + w, y], [x + w, y, x + w, y + h], [x + w, y + h, x, y + h], [x, y + h, x, y]];
+const decimal = (v: number) => v.toFixed(1).replace(".", ",").replace(",0", "");
+/** Règle : cases traversées à plat (une diagonale compte pour une case), écart de hauteur s'il y en a un, et la
+ * distance à vol d'oiseau. */
+const measureText = (dx: number, dz: number, dy: number) => {
+  const flat = Math.max(dx, dz);
+  return [`${flat} case${flat > 1 ? "s" : ""}`, dy ? `${dy > 0 ? "↑" : "↓"} ${decimal(Math.abs(dy))} de haut` : "",
+    `${decimal(Math.hypot(dx, dz, dy))} en ligne droite`].filter(Boolean).join(" · ");
+};
 /** L'image téléversée n'est jamais tournée : on la dessine tournée de `rotation` (quarts de tour horaires) dans une
  * carte de W × H cases (déjà tournée), comme `_rotate_quarter` du serveur a tourné tout le reste. */
 const imageTransform = (rotation: number, W: number, H: number) =>
@@ -101,6 +112,9 @@ const tokenInfo = (i: Instance, defs: Record<string, MonitorDef> | undefined, se
 const MapScene3D = lazy(() => import("./MapScene3D"));
 const VIEW_KEY = "newmannheim.map-view";
 const GRID_KEY = "newmannheim.map-grid";
+const CAM_KEY = "newmannheim.map-camera";
+const IMAGE_KEY = "newmannheim.map-image";
+const EXPLODED_KEY = "newmannheim.map-exploded";
 const exploredKey = (roomId: number, mapId: number) => `newmannheim.explored.${roomId}.${mapId}`;
 const load = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const save = (key: string, value: string) => {
@@ -128,6 +142,7 @@ type Gesture =
  */
 export default function MapView({
   roomId, map, instances, isGM, canMove, onMove, onDoor, pings = [], onPing, userId, defs, onVolumes, onHoles, floors,
+  onPickFloor,
 }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
@@ -153,6 +168,33 @@ export default function MapView({
   const toggleView = () => setView((v) => { const next = v === "3d" ? "2d" : "3d"; save(VIEW_KEY, next); return next; });
   const toggleGrid = () => setGrid((g) => { save(GRID_KEY, g ? "0" : "1"); return !g; });
   const [full, setFull] = useState(false); // plein écran (dans la page : l'app Android n'a pas l'API Fullscreen)
+  // Vue 3D : caméra guidée, image ou plan, étages éclatés ; retenus par le navigateur (on change d'étage = nouvelle vue).
+  const [cam, setCam] = useState(() => {
+    const [top, quarter] = (load(CAM_KEY) ?? "0,0").split(",").map(Number);
+    return { top: top === 1, quarter: quarter || 0, recenter: 0 };
+  });
+  useEffect(() => save(CAM_KEY, `${cam.top ? 1 : 0},${cam.quarter}`), [cam.top, cam.quarter]);
+  const turn = (by: number) => setCam((c) => ({ ...c, quarter: (((c.quarter + by) % 4) + 4) % 4 }));
+  const [showImage, setShowImage] = useState(() => load(IMAGE_KEY) === "1");
+  const toggleImage = () => setShowImage((s) => { save(IMAGE_KEY, s ? "0" : "1"); return !s; });
+  const [exploded, setExploded] = useState(() => load(EXPLODED_KEY) === "1");
+  const toggleExploded = () => setExploded((s) => { save(EXPLODED_KEY, s ? "0" : "1"); return !s; });
+  const [measure3d, setMeasure3d] = useState<Measure3D | null>(null);
+  // Clavier, en 3D : Q / E tournent la vue, T bascule dessus / perspective, R recentre (pas pendant une saisie).
+  useEffect(() => {
+    if (view !== "3d") return;
+    const key = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.ctrlKey || e.metaKey || e.altKey || el.closest("input, textarea, select, [contenteditable=true]")) return;
+      const k = e.key.toLowerCase();
+      if (k === "q") turn(-1);
+      else if (k === "e") turn(1);
+      else if (k === "t") setCam((c) => ({ ...c, top: !c.top }));
+      else if (k === "r") setCam((c) => ({ ...c, recenter: c.recenter + 1 }));
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [view]);
   const [info, setInfo] = useState<number | null>(null); // pion touché : son nom s'affiche (pas d'infobulle au doigt)
   const touch = useMemo(coarse, []);
 
@@ -514,25 +556,25 @@ export default function MapView({
     await onMove(id, snap(x3, W), snap(y3, H));
   };
 
-  const rulerText = ruler && (() => {
-    const dx = Math.abs(ruler.b[0] - ruler.a[0]), dy = Math.abs(ruler.b[1] - ruler.a[1]);
-    const straight = Math.hypot(dx, dy).toFixed(1).replace(".", ",").replace(",0", "");
-    // Cases traversées en comptant une diagonale pour une case, et la distance à vol d'oiseau.
-    return `${Math.max(dx, dy)} case${Math.max(dx, dy) > 1 ? "s" : ""} · ${straight} en ligne droite`;
-  })();
+  const rulerText = ruler && measureText(Math.abs(ruler.b[0] - ruler.a[0]), Math.abs(ruler.b[1] - ruler.a[1]), 0);
+  const measure3dText = measure3d && measureText(measure3d.dx, measure3d.dz, measure3d.dy);
 
   // Au doigt : boutons plus grands (cible d'au moins 36 px) ; sur petit écran, icônes seules.
   const tool = "pointer-coarse:size-9";
   const label = "max-sm:sr-only";
   const dragCell = drag && { x: Math.floor(Math.min(Math.max(drag.x, 0), W - 0.01)), y: Math.floor(Math.min(Math.max(drag.y, 0), H - 0.01)) };
   const infoToken = info !== null ? tokens.find((t) => t.instance_id === info) : undefined;
+  const info3d = infoToken && (() => {
+    const i = byId.get(infoToken.instance_id)!;
+    return [`${fullName(i)}${i.visibility === "cache" ? " (caché)" : ""}`, ...tokenInfo(i, defs, secret).lines];
+  })();
 
   return (
     <div className={cn("flex flex-col gap-2",
       full && "fixed inset-0 z-50 bg-background p-2 pt-[max(env(safe-area-inset-top),0.5rem)] pb-[max(env(safe-area-inset-bottom),0.5rem)]")}>
       <div className="flex flex-wrap items-center gap-1.5">
         <Button variant="outline" size="sm" className="pointer-coarse:h-9" onClick={toggleView}
-          title={view === "3d" ? "Revenir à la carte à plat" : "Carte en relief : tourner d'un doigt, déplacer à deux, pincer pour zoomer"}>
+          title={view === "3d" ? "Revenir à la carte à plat" : "Carte en relief : glisser pour déplacer, pincer ou molette pour zoomer"}>
           {view === "3d" ? <><MapIcon data-icon="inline-start" />2D</> : <><Box data-icon="inline-start" />3D</>}
         </Button>
         <Button variant={full ? "secondary" : "outline"} size="icon-sm" className={tool} aria-pressed={full}
@@ -550,11 +592,38 @@ export default function MapView({
           </Button>
           <Button variant={grid ? "secondary" : "ghost"} size="icon-sm" className={tool} aria-label="Grille" aria-pressed={grid}
             title={grid ? "Cacher la grille" : "Afficher la grille"} onClick={toggleGrid}><Grid3x3 /></Button>
-          <Button variant={measuring ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={measuring}
-            aria-label="Mesurer" title="Glisser d'une case à une autre pour mesurer la distance (Échap pour arrêter)"
-            onClick={() => { setMeasuring((m) => !m); setRuler(null); setPlacing(null); setDrawing(null); }}>
-            <Ruler data-icon="inline-start" /><span className={label}>Mesurer</span>
+        </>}
+        {view === "3d" && <>
+          {/* Caméra guidée : de dessus ou en perspective, par quarts de tour (Q / E au clavier). */}
+          <Button variant="outline" size="sm" className="pointer-coarse:h-9" aria-label={cam.top ? "Perspective" : "Vue de dessus"}
+            title={cam.top ? "Voir en perspective (T)" : "Voir de dessus, comme un plan (T)"}
+            onClick={() => setCam((c) => ({ ...c, top: !c.top }))}>
+            {cam.top ? <><Box data-icon="inline-start" /><span className={label}>Perspective</span></>
+              : <><MapIcon data-icon="inline-start" /><span className={label}>Dessus</span></>}
           </Button>
+          <Button variant="outline" size="icon-sm" className={tool} aria-label="Tourner la vue à gauche" title="Tourner la vue d'un quart de tour (Q)"
+            onClick={() => turn(-1)}><RotateCcw /></Button>
+          <Button variant="outline" size="icon-sm" className={tool} aria-label="Tourner la vue à droite" title="Tourner la vue d'un quart de tour (E)"
+            onClick={() => turn(1)}><RotateCw /></Button>
+          <Button variant="outline" size="icon-sm" className={tool} aria-label="Recentrer" title="Revoir toute la carte (R)"
+            onClick={() => setCam((c) => ({ ...c, recenter: c.recenter + 1 }))}><Maximize2 /></Button>
+          <Button variant={showImage ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={showImage}
+            aria-label="Image" title={showImage ? "Revenir au plan (sol clair, murs sombres)" : "Afficher l'image de la carte au sol"}
+            onClick={toggleImage}><ImageIcon data-icon="inline-start" /><span className={label}>Image</span></Button>
+          {(floors?.length ?? 0) > 1 && (
+            <Button variant={exploded ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={exploded}
+              aria-label="Éclaté" title={exploded ? "Voir l'étage seul (et celui du dessous en transparence)"
+                : "Voir tout le bâtiment, étages écartés : toucher un étage pour l'ouvrir"}
+              onClick={toggleExploded}><Layers data-icon="inline-start" /><span className={label}>Éclaté</span></Button>
+          )}
+        </>}
+        <Button variant={measuring ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={measuring}
+          aria-label="Mesurer" title={view === "3d" ? "Glisser d'un point à un autre (sol, volume, autre étage) : distance et hauteur"
+            : "Glisser d'une case à une autre pour mesurer la distance (Échap pour arrêter)"}
+          onClick={() => { setMeasuring((m) => !m); setRuler(null); setMeasure3d(null); setPlacing(null); setDrawing(null); }}>
+          <Ruler data-icon="inline-start" /><span className={label}>Mesurer</span>
+        </Button>
+        {view === "2d" && <>
           {onVolumes && (
             <Button variant={drawing === "volume" ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9"
               aria-pressed={drawing === "volume"} aria-label="Volume" title="Dessiner des volumes (estrade, pilier, caisse) : ils bloquent la vue"
@@ -589,6 +658,7 @@ export default function MapView({
         <div className="flex flex-wrap items-center gap-1 rounded-md bg-muted px-2 py-1 text-sm">
           <span className="flex-1">
             {placingName ? `Touche une case pour poser ${placingName}`
+              : measuring && view === "3d" ? measure3dText ?? "Glisse d'un point à un autre : sol, haut d'un volume, autre étage"
               : measuring ? "Glisse d'une case à une autre pour mesurer"
               : drawing === "hole" ? "Glisse pour dessiner un trou · touche un trou pour l'effacer"
               : "Glisse pour dessiner un volume · touche un volume pour l'effacer"}
@@ -602,7 +672,7 @@ export default function MapView({
             </label>
           )}
           <Button variant="ghost" size="icon-xs" className="pointer-coarse:size-8" aria-label="Annuler"
-            onClick={() => { setPlacing(null); setMeasuring(false); setRuler(null); setDrawing(null); setSketch(null); }}><X /></Button>
+            onClick={() => { setPlacing(null); setMeasuring(false); setRuler(null); setMeasure3d(null); setDrawing(null); setSketch(null); }}><X /></Button>
         </div>
       )}
 
@@ -613,7 +683,15 @@ export default function MapView({
             holes={holes3d} walls={walls3d}
             doors={map.doors} lights={map.lights} volumes={volumes3d} layers={layers3d} tokens={tokens3d} fog={fog3d}
             placing={placing !== null}
-            onDoor={isGM ? onDoor : undefined} onGround={ground3d} onDrop={drop3d} fill={full} />
+            onDoor={isGM ? onDoor : undefined} onGround={ground3d} onDrop={drop3d} fill={full}
+            camera={cam} showImage={showImage} exploded={exploded} measuring={measuring} onMeasure={setMeasure3d}
+            pings={pings} onPing={onPing ? (x, y) => ping({ x, y }) : undefined} onToken={setInfo} onPickFloor={onPickFloor}
+            overlay={info3d && (
+              // Pion touché : son nom, ses moniteurs et statuts (comme l'étiquette de la vue 2D).
+              <div className="pointer-events-none absolute left-2 top-2 max-w-[80%] rounded-md bg-black/75 px-2 py-1 text-xs text-white">
+                {info3d.map((line, n) => <div key={n} className={n ? "" : "text-sm font-semibold"}>{line}</div>)}
+              </div>
+            )} />
         </Suspense>
       ) : (
       <div ref={box} className={cn("overflow-auto overscroll-contain rounded-lg border bg-neutral-950",

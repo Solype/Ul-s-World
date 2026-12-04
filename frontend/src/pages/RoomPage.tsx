@@ -478,7 +478,7 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
               <MapView key={`${map.id}.${map.rotation}`} roomId={id} map={map} instances={instances} isGM={isGM} onMove={moveToken}
                 onDoor={setDoor} canMove={(i) => isGM || i.character.kind === "pj"}
                 pings={pings.filter((p) => p.mapId === map.id)} onPing={sendPing} userId={user.id} defs={rules?.monitors}
-                onVolumes={isGM ? setVolumes : undefined} onHoles={isGM ? setHoles : undefined} floors={floors} />
+                onVolumes={isGM ? setVolumes : undefined} onHoles={isGM ? setHoles : undefined} floors={floors} onPickFloor={setMapId} />
             )}
           </TabsContent>
           <TabsContent value="plaquettes" className="flex flex-col gap-3">

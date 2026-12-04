@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -54,13 +54,41 @@ type Props = {
   onDrop: (id: number, x: number, y: number) => void;
   /** Plein écran : toute la hauteur du parent au lieu de 75 % de l'écran. */
   fill?: boolean;
+  /** Caméra guidée : vue de dessus ou en perspective, `quarter` quarts de tour ; `recenter` change : on recentre. */
+  camera: { top: boolean; quarter: number; recenter: number };
+  /** L'image de la carte au sol ; sinon un plan d'architecte (sol clair quadrillé, murs sombres). */
+  showImage: boolean;
+  /** Tous les étages, écartés (toucher un étage l'ouvre) ; sinon seulement l'étage du dessous, en fantôme. */
+  exploded: boolean;
+  /** Règle : glisser d'un point à un autre (sol, volume, autre étage), hauteur comprise. */
+  measuring: boolean;
+  onMeasure?: (m: Measure3D | null) => void;
+  pings: Ping3D[];
+  onPing?: (x: number, y: number) => void;
+  /** Pion touché (sans le déplacer) : ses infos. */
+  onToken?: (id: number) => void;
+  /** Vue éclatée : étage touché. */
+  onPickFloor?: (id: number) => void;
+  /** Par-dessus la vue (infos du pion touché...). */
+  overlay?: ReactNode;
 };
+/** Mesure 3D : écarts en cases, calés sur les centres des cases à plat ; `dy` : écart de hauteur. */
+export type Measure3D = { dx: number; dz: number; dy: number };
+export type Ping3D = { key: number; x: number; y: number; fromGM: boolean };
 
 // Mesures en cases (1 case = 1 unité 3D). x de la carte -> X, y de la carte -> Z.
-const WALL_H = 1.1;
+const WALL_H = 0.8; // coupe à mi-hauteur, comme une maquette d'architecte : on voit dans les pièces et les pions
+const EXPLODE = 2.2; // vue éclatée : écart entre étages multiplié d'autant
+const PERSP_PHI = THREE.MathUtils.degToRad(50); // vue en perspective : angle depuis la verticale
+const EXPLODED_PHI = THREE.MathUtils.degToRad(68);
+const TOP_PHI = 0.0001; // vue de dessus (pas 0 : la caméra garderait une orientation indéfinie)
+const LONG_PRESS_MS = 550; // appui long au doigt : ping
+// Plan d'architecte : papier, sol, quadrillage, murs.
+const PAPER = "#d6d3d1", FLOOR = "#fafaf9", GRID = "#e7e5e4";
+const PLAN_WALL = new THREE.Color("#292524"), PLAN_WALL_DIM = new THREE.Color("#a8a29e");
 const WALL_T = 0.14;
 const DOOR_T = 0.1;
-const LIGHT_Y = 0.9; // hauteur des torches (cases), sous le haut des murs (WALL_H)
+const LIGHT_Y = 0.6; // hauteur des torches (cases), sous le haut des murs (WALL_H)
 const LIGHT_GAIN = 1.6; // intensité du fichier -> intensité Three.js
 const LIGHT_MAX = 48; // au-delà, les shaders deviennent lourds sur téléphone
 const FOG_PX = 24; // pixels de brouillard par case
@@ -71,10 +99,10 @@ const WALL_SEEN = new THREE.Color("#8b8276");
 const WALL_DIM = new THREE.Color("#3f3b36");
 
 /**
- * Vue 3D isométrique de la carte : l'image au sol, les murs du fichier Universal VTT montés en volume, les portes,
- * les pions debout. Caméra orthographique qu'on tourne (un doigt / clic gauche), déplace (deux doigts / clic droit)
- * et zoome (pincer / molette). Tout l'état (brouillard, vision, pions visibles) vient de la vue 2D : ce composant
- * ne fait que le dessiner, avec les mêmes règles.
+ * Vue 3D de la carte, comme une maquette d'architecte : sol clair quadrillé (ou l'image de la carte), murs du fichier
+ * Universal VTT coupés à mi-hauteur, portes, pions debout. Caméra guidée : de dessus ou en perspective, tournée par
+ * quarts de tour (boutons, Q / E) ; glisser déplace, molette ou pincer zoome : on ne peut pas s'y perdre. Tout l'état
+ * (brouillard, vision, pions visibles) vient de la vue 2D : ce composant ne fait que le dessiner, avec les mêmes règles.
  */
 export default function MapScene3D(props: Props) {
   const box = useRef<HTMLDivElement>(null);
@@ -94,33 +122,48 @@ export default function MapScene3D(props: Props) {
     }
   }, [props.imageUrl, props.width, props.height, props.rotation]); // le reste passe par `latest`
 
-  const { walls, doors, lights, volumes, layers, tokens, fog, placing, holes } = props;
+  const { walls, doors, lights, volumes, layers, tokens, fog, placing, holes, showImage, exploded, measuring, pings } = props;
+  const { top, quarter, recenter } = props.camera;
   useEffect(() => { scene.current?.setHoles(holes); }, [holes]);
-  useEffect(() => { scene.current?.setWalls(walls, doors, fog); }, [walls, doors, fog]);
-  useEffect(() => { scene.current?.setVolumes(volumes, fog); }, [volumes, fog]);
-  useEffect(() => { scene.current?.setLayers(layers); }, [layers]);
-  useEffect(() => { scene.current?.setLights(lights, fog); }, [lights, fog]);
+  useEffect(() => { scene.current?.setLook(showImage); }, [showImage]);
+  useEffect(() => { scene.current?.setWalls(walls, doors, fog); }, [walls, doors, fog, showImage]);
+  useEffect(() => { scene.current?.setVolumes(volumes, fog); }, [volumes, fog, showImage]);
+  useEffect(() => { scene.current?.setLayers(layers, exploded); }, [layers, exploded, showImage]);
+  useEffect(() => { scene.current?.setLights(lights, fog); }, [lights, fog, showImage]);
   useEffect(() => { scene.current?.setTokens(tokens); }, [tokens]);
   useEffect(() => { scene.current?.setFog(fog); }, [fog]);
-  useEffect(() => { if (box.current) box.current.style.cursor = placing ? "crosshair" : ""; }, [placing]);
+  useEffect(() => { scene.current?.setPings(pings); }, [pings]);
+  useEffect(() => { scene.current?.aim(top, quarter); }, [top, quarter]);
+  useEffect(() => { if (recenter) scene.current?.recenter(); }, [recenter]);
+  useEffect(() => { if (!measuring) scene.current?.clearRuler(); }, [measuring]);
+  useEffect(() => { if (box.current) box.current.style.cursor = placing || measuring ? "crosshair" : ""; }, [placing, measuring]);
 
   if (error) {
     return <div className="flex h-[75svh] items-center justify-center rounded-lg border p-4 text-sm text-muted-foreground">
       Vue 3D indisponible sur cet appareil (WebGL) : {error}
     </div>;
   }
-  return <div ref={box} className={`relative ${props.fill ? "min-h-0 flex-1" : "h-[75svh]"} touch-none overflow-hidden rounded-lg border bg-neutral-950`}
-    onContextMenu={(e) => e.preventDefault()} />;
+  return (
+    <div className={`relative ${props.fill ? "min-h-0 flex-1" : "h-[75svh]"} overflow-hidden rounded-lg border`}>
+      <div ref={box} className="absolute inset-0 touch-none" onContextMenu={(e) => e.preventDefault()} />
+      {props.overlay}
+    </div>
+  );
 }
 
 type Scene = {
   setWalls: (walls: Segment[], doors: Door3D[], fog: Props["fog"]) => void;
   setVolumes: (volumes: Volume3D[], fog: Props["fog"]) => void;
-  setLayers: (layers: Layer3D[]) => void;
+  setLayers: (layers: Layer3D[], exploded: boolean) => void;
   setHoles: (holes: Hole3D[]) => void;
+  setLook: (showImage: boolean) => void;
   setLights: (lights: Light3D[], fog: Props["fog"]) => void;
   setTokens: (tokens: Token3D[]) => void;
   setFog: (fog: Props["fog"]) => void;
+  setPings: (pings: Ping3D[]) => void;
+  aim: (top: boolean, quarter: number) => void;
+  recenter: () => void;
+  clearRuler: () => void;
   dispose: () => void;
 };
 
@@ -153,22 +196,51 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   renderer.domElement.style.display = "block";
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color("#0a0a0a");
   const center = new THREE.Vector3(W / 2, 0, H / 2);
 
-  // Caméra isométrique : orthographique, ~50° au-dessus du sol, un peu de biais.
+  // Caméra guidée : orthographique, de dessus ou à 50° de la verticale, par quarts de tour. On ne la tourne pas à la
+  // main : glisser (un doigt, clic gauche ou droit) la déplace, molette ou pincer zoome.
   const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000);
   const dist = Math.max(W, H) * 2;
-  camera.position.copy(center).add(new THREE.Vector3(0.35, 1.25, 0.9).normalize().multiplyScalar(dist));
+  // Vue éclatée : plus rasante, pour que les étages écartés ne se recouvrent pas à l'écran.
+  const spherical = (top: boolean, quarter: number) =>
+    new THREE.Spherical(dist, top ? TOP_PHI : props.current.exploded ? EXPLODED_PHI : PERSP_PHI, (quarter * Math.PI) / 2);
+  camera.position.copy(center).add(new THREE.Vector3().setFromSpherical(spherical(props.current.camera.top, props.current.camera.quarter)));
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.copy(center);
-  controls.enableDamping = true;
-  controls.maxPolarAngle = THREE.MathUtils.degToRad(80); // jamais sous le sol
+  controls.enableRotate = false;
   controls.minZoom = 0.3;
   controls.maxZoom = 12;
   controls.screenSpacePanning = false; // le déplacement reste parallèle au sol
-  controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
-  controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+  controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN };
+  controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+  camera.lookAt(center);
+
+  /** Vers une vue (dessus ou perspective, quarts de tour) en 300 ms, autour du point regardé ; l'azimut par le plus court. */
+  let aimFrame = 0;
+  function aim(top: boolean, quarter: number) {
+    const target = controls.target;
+    const from = new THREE.Spherical().setFromVector3(camera.position.clone().sub(target));
+    const to = spherical(top, quarter);
+    const turn = ((((to.theta - from.theta) % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+    const start = performance.now();
+    cancelAnimationFrame(aimFrame);
+    const step = () => {
+      const k = Math.min(1, (performance.now() - start) / 300), e = k * (2 - k);
+      const s = new THREE.Spherical(from.radius, from.phi + (to.phi - from.phi) * e, from.theta + turn * e);
+      camera.position.copy(target).add(new THREE.Vector3().setFromSpherical(s));
+      camera.lookAt(target);
+      render();
+      if (k < 1) aimFrame = requestAnimationFrame(step);
+    };
+    aimFrame = requestAnimationFrame(step);
+  }
+  function recenter() {
+    controls.target.copy(center);
+    camera.zoom = 1;
+    camera.updateProjectionMatrix();
+    aim(props.current.camera.top, props.current.camera.quarter);
+  }
 
   const sky = new THREE.HemisphereLight("#ffffff", "#404040", 2.2);
   scene.add(sky);
@@ -185,14 +257,32 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   const disposables: { dispose: () => void }[] = [];
   const keep = <T extends { dispose: () => void }>(d: T) => { disposables.push(d); return d; };
 
-  // Sol : l'image de la carte.
-  const texture = keep(new THREE.TextureLoader().load(imageUrl, () => render()));
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  const ground = new THREE.Mesh(floorGeometry(W, H, props.current.holes, rotation),
-    keep(new THREE.MeshLambertMaterial({ map: texture, side: THREE.DoubleSide }))); // vu d'en dessous : un plafond
+  // Sol : l'image de la carte, ou le plan (sol clair quadrillé). L'image n'est chargée qu'à la première demande.
+  let texture: THREE.Texture | null = null;
+  const groundMaterial = keep(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide })); // vu d'en dessous : un plafond
+  const ground = new THREE.Mesh(floorGeometry(W, H, props.current.holes, rotation), groundMaterial);
   ground.receiveShadow = true;
   scene.add(ground);
+  const gridPoints: number[] = [];
+  for (let x = 0; x <= W; x++) gridPoints.push(x, 0, 0, x, 0, H);
+  for (let z = 0; z <= H; z++) gridPoints.push(0, 0, z, W, 0, z);
+  const grid = new THREE.LineSegments(keep(new THREE.BufferGeometry().setAttribute("position",
+    new THREE.Float32BufferAttribute(gridPoints, 3))), keep(new THREE.LineBasicMaterial({ color: GRID })));
+  grid.position.y = 0.004;
+  scene.add(grid);
+  function setLook(showImage: boolean) {
+    if (showImage && !texture) {
+      texture = keep(new THREE.TextureLoader().load(imageUrl, () => render()));
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    }
+    groundMaterial.map = showImage ? texture : null;
+    groundMaterial.color.set(showImage ? "#ffffff" : FLOOR);
+    groundMaterial.needsUpdate = true;
+    grid.visible = !showImage;
+    scene.background = new THREE.Color(showImage ? "#0a0a0a" : PAPER);
+    render();
+  }
 
   // Brouillard : une texture posée juste au-dessus du sol, redessinée quand la vision change.
   const fogScale = Math.min(FOG_PX, FOG_MAX / Math.max(W, H));
@@ -218,6 +308,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   const layerGroup = new THREE.Group();
   scene.add(doorGroup, tokenGroup, lightGroup, volumeGroup, layerGroup);
   const flame = keep(new THREE.SphereGeometry(0.09, 12, 8));
+  const edges = keep(new THREE.EdgesGeometry(box)); // arêtes des volumes, trait sombre du plan
 
   /** Mur ou porte, de (x1, y1) à (x2, y2) sur la carte. */
   const segmentMatrix = (x1: number, y1: number, x2: number, y2: number, h: number, t: number, lift = 0) => {
@@ -244,8 +335,8 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   const release = (c: THREE.Object3D) => {
     if (c.userData.shared) return; // pion 3D tiré du cache : ses géométries et textures servent encore
     if (c instanceof THREE.Light || c instanceof THREE.InstancedMesh) c.dispose();
-    if (c instanceof THREE.Mesh || c instanceof THREE.Sprite) {
-      if (c.geometry !== box && c.geometry !== flame) c.geometry.dispose();
+    if (c instanceof THREE.Mesh || c instanceof THREE.Sprite || c instanceof THREE.LineSegments) {
+      if (c.geometry !== box && c.geometry !== flame && c.geometry !== edges) c.geometry.dispose();
       const m = c.material as THREE.Material & { map?: THREE.Texture | null };
       m.map?.dispose();
       m.dispose();
@@ -268,36 +359,60 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   };
   function setVolumes(volumes: Volume3D[], fog: Props["fog"]) {
     clear(volumeGroup);
+    const plan = !props.current.showImage;
     for (const v of volumes) {
       const x2 = v.x + v.w, y2 = v.y + v.h;
       const states = ([[v.x, v.y, x2, v.y], [x2, v.y, x2, y2], [x2, y2, v.x, y2], [v.x, y2, v.x, v.y]] as Segment[])
         .map((s) => wallState(s, fog));
       if (states.every((s) => s === "hidden")) continue;
-      const mesh = volumeMesh(v, new THREE.MeshLambertMaterial({ color: states.includes("seen") ? "#9a8f80" : "#4a453f" }));
+      const seen = states.includes("seen");
+      const mesh = volumeMesh(v, new THREE.MeshLambertMaterial({
+        color: plan ? (seen ? "#e7e5e4" : "#a8a29e") : seen ? "#9a8f80" : "#4a453f" }));
       mesh.castShadow = mesh.receiveShadow = true;
+      if (plan) mesh.add(new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: PLAN_WALL })));
       volumeGroup.add(mesh);
     }
     render();
   }
 
-  /** Les autres étages : leur sol (ou une dalle sombre), leurs murs et volumes, translucides. Au-dessus plus
-   * effacés, pour voir l'étage courant à travers ; on ne les touche pas (pas de rayon sur ce groupe). */
-  function setLayers(layers: Layer3D[]) {
+  /** Les autres étages : leur sol (ou une dalle sombre), leurs murs et volumes, translucides. En coupe, seulement
+   * l'étage juste au-dessous (les étages du dessus cacheraient celui qu'on regarde) ; en vue éclatée, tous, écartés,
+   * et on touche un étage pour l'ouvrir. `userData.realY` : sa vraie hauteur, pour la règle. */
+  let lastFraming = "false:0"; // au départ : l'étage seul, cadré par `resize`
+  function setLayers(layers: Layer3D[], exploded: boolean) {
     clear(layerGroup);
-    for (const l of layers) {
+    const below = layers.filter((l) => l.y < 0).sort((a, b) => b.y - a.y)[0];
+    const plan = !props.current.showImage;
+    const list = exploded ? layers : below ? [below] : [];
+    // Vue éclatée : tout le bâtiment doit tenir dans la vue (regard à mi-hauteur, zoom arrière) ; retour à l'étage seul :
+    // on revient au sol. Seulement quand le mode ou le nombre d'étages change, pas à chaque mise à jour d'un étage.
+    const framing = `${exploded}:${list.length}`;
+    if (framing !== lastFraming) {
+      lastFraming = framing;
+      const ys = [0, WALL_H, ...list.map((l) => (exploded ? l.y * EXPLODE : l.y))];
+      const span = Math.max(...ys) - Math.min(...ys);
+      controls.target.y = exploded ? (Math.max(...ys) + Math.min(...ys)) / 2 : 0;
+      camera.zoom = exploded ? Math.min(1, Math.hypot(W, H) / (Math.hypot(W, H) + span * 1.5)) : 1;
+      camera.updateProjectionMatrix();
+      aim(props.current.camera.top, props.current.camera.quarter);
+    }
+    for (const l of list) {
       // Tout l'étage dans un groupe placé à sa hauteur et à son décalage : sol, murs et volumes en coordonnées de sa carte.
       const level = new THREE.Group();
-      level.position.set(l.x, l.y, l.z);
+      level.position.set(l.x, exploded ? l.y * EXPLODE : l.y, l.z);
+      level.userData = { floorId: l.id, realY: l.y };
       layerGroup.add(level);
-      const opacity = l.y > 0 ? 0.22 : 0.55;
-      const ghost = () => new THREE.MeshLambertMaterial({ color: "#8b8276", transparent: true, opacity, depthWrite: false });
-      const floorMaterial = new THREE.MeshLambertMaterial({ color: l.imageUrl ? "#ffffff" : "#1f2937", transparent: true,
-        opacity, depthWrite: false, side: THREE.DoubleSide });
-      if (l.imageUrl) {
+      const opacity = l.y > 0 ? (exploded ? 0.35 : 0.22) : exploded ? 0.8 : 0.5;
+      const ghost = () => new THREE.MeshLambertMaterial({ color: plan ? "#57534e" : "#8b8276", transparent: true, opacity, depthWrite: false });
+      const floorMaterial = new THREE.MeshLambertMaterial({ color: l.imageUrl && !plan ? "#ffffff" : plan ? FLOOR : "#1f2937",
+        transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide });
+      if (l.imageUrl && !plan) {
         floorMaterial.map = new THREE.TextureLoader().load(l.imageUrl, () => render());
         floorMaterial.map.colorSpace = THREE.SRGBColorSpace;
       }
-      level.add(new THREE.Mesh(floorGeometry(l.width, l.height, l.holes, l.rotation), floorMaterial));
+      const floor = new THREE.Mesh(floorGeometry(l.width, l.height, l.holes, l.rotation), floorMaterial);
+      floor.name = "floor";
+      level.add(floor);
       if (l.walls.length) {
         const walls = new THREE.InstancedMesh(box, ghost(), l.walls.length);
         l.walls.forEach((s, i) => walls.setMatrixAt(i, segmentMatrix(...s, WALL_H, WALL_T)));
@@ -313,10 +428,11 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     wallMesh = new THREE.InstancedMesh(box, wallMaterial, Math.max(walls.length, 1));
     wallMesh.castShadow = wallMesh.receiveShadow = true;
     wallMesh.count = walls.length;
+    const plan = !props.current.showImage;
     walls.forEach((s, i) => {
       const state = wallState(s, fog);
       wallMesh!.setMatrixAt(i, state === "hidden" ? new THREE.Matrix4().makeScale(0, 0, 0) : segmentMatrix(...s, WALL_H, WALL_T));
-      wallMesh!.setColorAt(i, state === "explored" ? WALL_DIM : WALL_SEEN);
+      wallMesh!.setColorAt(i, state === "explored" ? (plan ? PLAN_WALL_DIM : WALL_DIM) : plan ? PLAN_WALL : WALL_SEEN);
     });
     scene.add(wallMesh);
 
@@ -342,22 +458,28 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
    * une lueur dans le noir trahirait une pièce que personne n'a encore ouverte. */
   function setLights(lights: Light3D[], fog: Props["fog"]) {
     clear(lightGroup);
+    // Sur le plan, une torche n'est qu'un repère (sa flamme) : pas d'ambiance, une lumière égale partout.
+    const plan = !props.current.showImage;
     let shown = 0;
     for (const l of lights) {
       if (shown >= LIGHT_MAX) break;
       const p: Point = [l.x, l.y];
       const seen = !fog || fog.seen.some((poly) => insidePolygon(p, poly));
       if (fog && !seen && !fog.explored.some((poly) => insidePolygon(p, poly))) continue;
-      const light = new THREE.PointLight(l.color, l.intensity * LIGHT_GAIN * (seen ? 1 : 0.35), l.range * 1.25, 1.5);
-      light.position.set(l.x, LIGHT_Y, l.y);
       const glow = new THREE.Mesh(flame, new THREE.MeshBasicMaterial({ color: l.color }));
-      glow.position.copy(light.position);
-      lightGroup.add(light, glow);
+      glow.position.set(l.x, LIGHT_Y, l.y);
+      lightGroup.add(glow);
+      if (!plan) {
+        const light = new THREE.PointLight(l.color, l.intensity * LIGHT_GAIN * (seen ? 1 : 0.35), l.range * 1.25, 1.5);
+        light.position.copy(glow.position);
+        lightGroup.add(light);
+      }
       shown++;
     }
     // Avec des torches, le jour qui tombe d'en haut s'efface pour qu'on voie leur lueur.
-    sky.intensity = shown ? 1.1 : 2.2;
-    sun.intensity = shown ? 0.7 : 1.6;
+    const dim = shown > 0 && !plan;
+    sky.intensity = dim ? 1.1 : plan ? 2.6 : 2.2;
+    sun.intensity = dim ? 0.7 : plan ? 0.9 : 1.6;
     render();
   }
 
@@ -442,12 +564,116 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     return null;
   };
 
+  const floorOf = (o?: THREE.Object3D) => {
+    for (let c: THREE.Object3D | null | undefined = o; c; c = c.parent) if (c.userData.floorId !== undefined) return c;
+    return null;
+  };
+
+  // Règle : du point touché au point lâché, sur le sol, un volume ou un autre étage montré. Les deux bouts sont calés
+  // au centre de leur case ; la hauteur est la vraie (un étage écarté de la vue éclatée compte pour sa hauteur réelle).
+  const rulerGroup = new THREE.Group();
+  rulerGroup.renderOrder = 3;
+  scene.add(rulerGroup);
+  /** Bout de règle : `real` pour la mesure, `shown` où le dessiner (vue éclatée : à la hauteur écartée). */
+  type End = { real: THREE.Vector3; shown: THREE.Vector3 };
+  const surfaceAt = (e: PointerEvent): End | null => {
+    raycaster.setFromCamera(ndc(e), camera);
+    const floors = layerGroup.children.map((l) => l.getObjectByName("floor")!).filter(Boolean);
+    const found = raycaster.intersectObjects([ground, ...volumeGroup.children, ...floors], false)[0];
+    if (!found) return null;
+    const level = floorOf(found.object);
+    const lift = found.point.y - (level?.position.y ?? 0);
+    const x = Math.floor(found.point.x) + 0.5, z = Math.floor(found.point.z) + 0.5;
+    return { real: new THREE.Vector3(x, Math.round(((level?.userData.realY ?? 0) + lift) * 10) / 10, z),
+      shown: new THREE.Vector3(x, found.point.y, z) };
+  };
+  let ruler: { a: End; pointer: number } | null = null;
+  function drawRuler(a: End, b: End) {
+    clear(rulerGroup);
+    const corner = new THREE.Vector3(b.shown.x, a.shown.y, b.shown.z); // l'équerre : à plat, puis à la verticale
+    const line = (points: THREE.Vector3[], color: string, dashed: boolean) => {
+      const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), dashed
+        ? new THREE.LineDashedMaterial({ color, dashSize: 0.2, gapSize: 0.12, depthTest: false })
+        : new THREE.LineBasicMaterial({ color, depthTest: false }));
+      l.computeLineDistances();
+      l.renderOrder = 3;
+      rulerGroup.add(l);
+    };
+    if (a.shown.y !== b.shown.y) line([a.shown, corner, b.shown], "#78716c", true);
+    line([a.shown, b.shown], "#facc15", false);
+    for (const p of [a, b]) {
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 8), new THREE.MeshBasicMaterial({ color: "#facc15", depthTest: false }));
+      dot.position.copy(p.shown);
+      dot.renderOrder = 3;
+      rulerGroup.add(dot);
+    }
+    props.current.onMeasure?.({ dx: Math.abs(b.real.x - a.real.x), dz: Math.abs(b.real.z - a.real.z),
+      dy: +(b.real.y - a.real.y).toFixed(1) });
+    render();
+  }
+  function clearRuler() {
+    ruler = null;
+    clear(rulerGroup);
+    props.current.onMeasure?.(null);
+    render();
+  }
+
+  // Pings : un anneau qui s'élargit et s'efface, en boucle tant que le ping est là (le parent le retire).
+  const pingGroup = new THREE.Group();
+  scene.add(pingGroup);
+  const pingBorn = new Map<number, number>();
+  function setPings(pings: Ping3D[]) {
+    clear(pingGroup);
+    for (const p of pings) {
+      if (!pingBorn.has(p.key)) pingBorn.set(p.key, performance.now());
+      const color = p.fromGM ? "#f43f5e" : "#facc15";
+      const g = new THREE.Group();
+      g.position.set(p.x, 0.03, p.y);
+      g.userData.born = pingBorn.get(p.key);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.85, 1, 40),
+        new THREE.MeshBasicMaterial({ color, transparent: true, depthTest: false, side: THREE.DoubleSide }));
+      ring.rotation.x = -Math.PI / 2;
+      ring.name = "wave";
+      const dot = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.6, 16), new THREE.MeshBasicMaterial({ color }));
+      dot.position.y = 0.3;
+      g.add(ring, dot);
+      pingGroup.add(g);
+    }
+    render();
+  }
+  const animatePings = () => {
+    const now = performance.now();
+    for (const g of pingGroup.children) {
+      const k = ((now - g.userData.born) % 1200) / 1200;
+      const wave = g.getObjectByName("wave") as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+      wave.scale.setScalar(0.2 + 1.4 * k);
+      wave.material.opacity = 1 - k;
+    }
+    return pingGroup.children.length > 0;
+  };
+
   let dragging: { id: number; at: THREE.Vector3; pointer: number } | null = null;
   let down: { x: number; y: number } | null = null;
+  let pressTimer = 0;
+  const cancelPress = () => { window.clearTimeout(pressTimer); pressTimer = 0; };
   const draggedGroup = () => tokenGroup.children.find((g) => g.userData.tokenId === dragging?.id);
-  // En phase de capture : avant OrbitControls, pour lui retirer la main quand on prend un pion.
+  const ping = (e: PointerEvent | MouseEvent) => {
+    const p = onGroundAt(e as PointerEvent);
+    if (p) props.current.onPing?.(+p.x.toFixed(2), +p.y.toFixed(2));
+  };
+  // En phase de capture : avant OrbitControls, pour lui retirer la main quand on prend un pion ou qu'on mesure.
   const pointerDown = (e: PointerEvent) => {
     down = { x: e.clientX, y: e.clientY };
+    cancelPress();
+    if (props.current.measuring) {
+      const a = surfaceAt(e);
+      if (!a) return;
+      controls.enabled = false;
+      ruler = { a, pointer: e.pointerId };
+      renderer.domElement.setPointerCapture(e.pointerId);
+      drawRuler(a, a);
+      return;
+    }
     const token = tokenOf(hit(e, tokenGroup.children));
     if (token?.userData.movable && !props.current.placing) {
       controls.enabled = false;
@@ -455,9 +681,24 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
       renderer.domElement.setPointerCapture(e.pointerId);
       (token.getObjectByName("ring") as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>).material.color.set("#facc15");
       render();
+      return;
+    }
+    if (e.pointerType !== "mouse" && !props.current.placing && !token) {
+      pressTimer = window.setTimeout(() => {
+        pressTimer = 0;
+        down = null; // le lâcher qui suit n'est pas un clic
+        navigator.vibrate?.(25);
+        ping(e);
+      }, LONG_PRESS_MS);
     }
   };
   const pointerMove = (e: PointerEvent) => {
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > CLICK_SLOP) cancelPress();
+    if (ruler && e.pointerId === ruler.pointer) {
+      const b = surfaceAt(e);
+      if (b) drawRuler(ruler.a, b);
+      return;
+    }
     if (!dragging || e.pointerId !== dragging.pointer) return;
     const p = onGroundAt(e);
     if (p) {
@@ -467,42 +708,64 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     }
   };
   const pointerUp = (e: PointerEvent) => {
+    cancelPress();
+    const tap = !!down && Math.hypot(e.clientX - down.x, e.clientY - down.y) <= CLICK_SLOP;
+    down = null;
+    if (ruler && e.pointerId === ruler.pointer) {
+      ruler = null; // le trait reste, jusqu'à la prochaine mesure
+      controls.enabled = true;
+      return;
+    }
     if (dragging && e.pointerId === dragging.pointer) {
       const { id, at } = dragging;
       dragging = null;
       controls.enabled = true;
-      props.current.onDrop(id, at.x, at.z);
+      // Touché sans le déplacer : ses infos, et il reste à sa place.
+      if (tap) {
+        setTokens(props.current.tokens);
+        props.current.onToken?.(id);
+      } else props.current.onDrop(id, at.x, at.z);
       return;
     }
-    if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > CLICK_SLOP) return;
-    down = null;
-    const { placing, onDoor, onGround } = props.current;
+    if (!tap) return;
+    const { placing, onDoor, onGround, onToken, onPickFloor } = props.current;
     if (placing) {
       const p = onGroundAt(e);
       if (p) onGround(p.x, p.y);
       return;
     }
+    const token = tokenOf(hit(e, tokenGroup.children));
+    if (token) return onToken?.(token.userData.tokenId);
     const door = onDoor && hit(e, doorGroup.children);
-    if (door && onDoor) onDoor(door.userData.doorId, !door.userData.closed);
+    if (door && onDoor) return onDoor(door.userData.doorId, !door.userData.closed);
+    if (props.current.exploded) {
+      const floor = floorOf(hit(e, layerGroup.children.map((l) => l.getObjectByName("floor")!).filter(Boolean)));
+      if (floor) onPickFloor?.(floor.userData.floorId);
+    }
   };
   const pointerCancel = () => {
+    cancelPress();
+    if (ruler) { ruler = null; controls.enabled = true; }
     if (!dragging) return;
     dragging = null;
     controls.enabled = true;
     setTokens(props.current.tokens); // retour à sa case
   };
   const hover = (e: PointerEvent) => {
-    if (dragging || props.current.placing) return;
+    if (dragging || ruler || props.current.placing || props.current.measuring || e.pointerType !== "mouse") return;
     const token = tokenOf(hit(e, tokenGroup.children));
     const door = props.current.onDoor && hit(e, doorGroup.children);
-    renderer.domElement.style.cursor = token?.userData.movable ? "grab" : door ? "pointer" : "";
+    const floor = props.current.exploded && hit(e, layerGroup.children.map((l) => l.getObjectByName("floor")!).filter(Boolean));
+    renderer.domElement.style.cursor = token?.userData.movable ? "grab" : token || door || floor ? "pointer" : "";
   };
+  const doubleClick = (e: MouseEvent) => { if (!props.current.measuring && !props.current.placing) ping(e); };
   const canvas = renderer.domElement;
   canvas.addEventListener("pointerdown", pointerDown, { capture: true });
   canvas.addEventListener("pointermove", pointerMove);
   canvas.addEventListener("pointermove", hover);
   canvas.addEventListener("pointerup", pointerUp);
   canvas.addEventListener("pointercancel", pointerCancel);
+  canvas.addEventListener("dblclick", doubleClick);
 
   // Taille : suit la boîte ; la carte entière tient dans la vue au départ.
   const resize = () => {
@@ -526,6 +789,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     frame = requestAnimationFrame(() => {
       frame = 0;
       if (controls.update()) render(); // amortissement de la caméra en cours
+      if (animatePings()) render(); // un ping s'anime tant qu'il est là
       renderer.render(scene, camera);
     });
   }
@@ -534,7 +798,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
 
   let disposed = false;
   return {
-    setWalls, setVolumes, setLayers, setLights, setTokens, setFog,
+    setWalls, setVolumes, setLayers, setLights, setTokens, setFog, setLook, setPings, aim, recenter, clearRuler,
     setHoles(holes: Hole3D[]) {
       ground.geometry.dispose();
       ground.geometry = floorGeometry(W, H, holes, rotation);
@@ -544,6 +808,11 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
       ground.geometry.dispose();
       disposed = true;
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(aimFrame);
+      cancelPress();
+      canvas.removeEventListener("dblclick", doubleClick);
+      clear(rulerGroup);
+      clear(pingGroup);
       observer.disconnect();
       controls.dispose();
       canvas.removeEventListener("pointerdown", pointerDown, { capture: true });
