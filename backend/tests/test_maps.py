@@ -238,3 +238,42 @@ def test_volumes_block_the_view(on_map):
     assert _ids(bob, url) == {on_map["pc"]}
     gm.put(f"{url}/volumes", json={"volumes": []})
     assert on_map["wolf"] in _ids(bob, url)
+
+
+def test_rotating_a_map_turns_everything_on_it(on_map):
+    gm, bob, url, pc = on_map["gm"], on_map["bob"], on_map["url"], on_map["pc"]
+    gm.put(f"{url}/volumes", json={"volumes": [{"x": 3, "y": 0, "w": 1, "h": 10, "height": 2}]})
+    gm.put(f"{url}/holes", json={"holes": [{"x": 0, "y": 0, "w": 2, "h": 1}]})
+    assert bob.post(f"{url}/rotate", json={}).status_code == 403
+    m = gm.post(f"{url}/rotate", json={"clockwise": True}).json()
+    # Sens horaire : (x, y) devient (10 - y, x).
+    assert m["rotation"] == 90
+    assert m["walls"] == [[10, 5, 6, 5], [4, 5, 0, 5]]
+    assert m["doors"][0] | {"id": 0} == {"id": 0, "a": [6, 5], "b": [4, 5], "closed": True}
+    assert m["volumes"] == [{"x": 0, "y": 3, "w": 10, "h": 1, "height": 2}]
+    assert m["holes"] == [{"x": 9, "y": 0, "w": 1, "h": 2}]
+    assert {t["instance_id"]: (t["x"], t["y"]) for t in m["tokens"]}[pc] == (4.5, 2.5)
+    # La porte fermée cache toujours le loup ; un tour dans l'autre sens remet tout en place.
+    assert _ids(bob, url) == {pc}
+    back = gm.post(f"{url}/rotate", json={"clockwise": False}).json()
+    assert (back["rotation"], back["walls"][0], back["holes"]) == (0, [5, 0, 5, 4], [{"x": 0, "y": 0, "w": 2, "h": 1}])
+    # Carte pas carrée : largeur et hauteur s'échangent.
+    wide = gm.post(f"/api/rooms/{on_map['room']}/maps?name=Couloir", json=_uvtt(
+        resolution={"map_origin": {"x": 0, "y": 0}, "map_size": {"x": 10, "y": 4}, "pixels_per_grid": 70})).json()
+    turned = gm.post(f"/api/rooms/{on_map['room']}/maps/{wide['id']}/rotate", json={"clockwise": False}).json()
+    assert (turned["width"], turned["height"], turned["rotation"]) == (4, 10, 270)
+
+
+def test_holes_and_floor_offsets(on_map):
+    gm, bob, room, url = on_map["gm"], on_map["bob"], on_map["room"], on_map["url"]
+    assert bob.put(f"{url}/holes", json={"holes": []}).status_code == 403
+    assert gm.put(f"{url}/holes", json={"holes": [{"x": 9, "y": 0, "w": 2, "h": 1}]}).status_code == 422
+    assert gm.put(f"{url}/holes", json={"holes": [{"x": 4, "y": 4, "w": 2, "h": 2}]}).json()["holes"] == \
+        [{"x": 4, "y": 4, "w": 2, "h": 2}]
+    assert bob.get(url).json()["holes"] == [{"x": 4, "y": 4, "w": 2, "h": 2}]
+    crypt = gm.get(url).json()["id"]
+    upstairs = gm.post(f"/api/rooms/{room}/maps?name=Étage", json=_uvtt()).json()["id"]
+    listed = gm.patch(f"/api/rooms/{room}/maps/{upstairs}", json={"base_id": crypt, "offset_x": 1.5, "offset_y": -2}).json()
+    [floor] = [m for m in listed if m["id"] == upstairs]
+    assert (floor["offset_x"], floor["offset_y"]) == (1.5, -2)
+    assert gm.patch(f"/api/rooms/{room}/maps/{upstairs}", json={"offset_x": 900}).status_code == 422

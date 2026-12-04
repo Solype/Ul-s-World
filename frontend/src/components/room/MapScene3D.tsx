@@ -19,7 +19,13 @@ export type Token3D = {
 export type Volume3D = { x: number; y: number; w: number; h: number; height: number };
 /** Autre étage du bâtiment, `y` cases au-dessus (ou au-dessous) de celui qu'on regarde. Sans `imageUrl` (brouillard
  * des joueurs) : une simple dalle, pour ne rien révéler du plan. */
-export type Layer3D = { id: number; y: number; width: number; height: number; imageUrl?: string; walls: Segment[]; volumes: Volume3D[] };
+export type Layer3D = {
+  id: number; y: number; width: number; height: number; imageUrl?: string; walls: Segment[]; volumes: Volume3D[];
+  /** Décalage sur l'étage regardé, en cases ; quart de tour de son image ; trous de son sol. */
+  x: number; z: number; rotation: number; holes: Hole3D[];
+};
+/** Trou dans le sol (cage d'escalier, balcon), en cases. */
+export type Hole3D = { x: number; y: number; w: number; h: number };
 export type Door3D = { id: number; a: number[]; b: number[]; closed: boolean };
 /** Torche, brasero... du fichier Universal VTT. `range` en cases, `color` en « #rrggbb ». */
 export type Light3D = { x: number; y: number; range: number; intensity: number; color: string };
@@ -28,6 +34,9 @@ type Props = {
   imageUrl: string;
   width: number;
   height: number;
+  /** Quart de tour (horaire) avec lequel poser l'image : la carte, elle, est déjà tournée. */
+  rotation: number;
+  holes: Hole3D[];
   walls: Segment[];
   doors: Door3D[];
   lights: Light3D[];
@@ -77,15 +86,16 @@ export default function MapScene3D(props: Props) {
   // Scène, caméra et sol : une fois par carte (le parent recrée la vue à chaque autre carte).
   useEffect(() => {
     try {
-      const s = createScene(box.current!, props.imageUrl, props.width, props.height, latest);
+      const s = createScene(box.current!, props.imageUrl, props.width, props.height, props.rotation, latest);
       scene.current = s;
       return () => { s.dispose(); scene.current = null; };
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [props.imageUrl, props.width, props.height]); // le reste passe par `latest`
+  }, [props.imageUrl, props.width, props.height, props.rotation]); // le reste passe par `latest`
 
-  const { walls, doors, lights, volumes, layers, tokens, fog, placing } = props;
+  const { walls, doors, lights, volumes, layers, tokens, fog, placing, holes } = props;
+  useEffect(() => { scene.current?.setHoles(holes); }, [holes]);
   useEffect(() => { scene.current?.setWalls(walls, doors, fog); }, [walls, doors, fog]);
   useEffect(() => { scene.current?.setVolumes(volumes, fog); }, [volumes, fog]);
   useEffect(() => { scene.current?.setLayers(layers); }, [layers]);
@@ -107,13 +117,33 @@ type Scene = {
   setWalls: (walls: Segment[], doors: Door3D[], fog: Props["fog"]) => void;
   setVolumes: (volumes: Volume3D[], fog: Props["fog"]) => void;
   setLayers: (layers: Layer3D[]) => void;
+  setHoles: (holes: Hole3D[]) => void;
   setLights: (lights: Light3D[], fog: Props["fog"]) => void;
   setTokens: (tokens: Token3D[]) => void;
   setFog: (fog: Props["fog"]) => void;
   dispose: () => void;
 };
 
-function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
+/** Sol d'une carte de W × H cases, à plat (x de la carte -> X, y -> Z, face vers le haut), percé de ses trous. Les UV
+ * lisent l'image d'origine, jamais tournée : `rotation` (quarts de tour horaires) la pose comme la carte.
+ * shortcut: des trous qui se chevauchent sont mal découpés (earcut), les fusionner si le cas se présente. */
+function floorGeometry(W: number, H: number, holes: Hole3D[], rotation: number) {
+  const rect = (x: number, y: number, w: number, h: number) =>
+    [new THREE.Vector2(x, -y), new THREE.Vector2(x + w, -y), new THREE.Vector2(x + w, -y - h), new THREE.Vector2(x, -y - h)];
+  const shape = new THREE.Shape(rect(0, 0, W, H));
+  shape.holes = holes.map((r) => new THREE.Path(rect(r.x, r.y, r.w, r.h)));
+  const g = new THREE.ShapeGeometry(shape);
+  g.rotateX(-Math.PI / 2); // (x, -y) de la forme -> (x, 0, y) au sol
+  const pos = g.attributes.position, uv = g.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i) / W, y = pos.getZ(i) / H; // de 0 à 1 sur la carte tournée
+    const [u, v] = rotation === 90 ? [y, x] : rotation === 180 ? [1 - x, y] : rotation === 270 ? [1 - y, 1 - x] : [x, 1 - y];
+    uv.setXY(i, u, v);
+  }
+  return g;
+}
+
+function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number, rotation: number,
   props: RefObject<Props>): Scene {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -159,9 +189,8 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   const texture = keep(new THREE.TextureLoader().load(imageUrl, () => render()));
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  const ground = new THREE.Mesh(keep(new THREE.PlaneGeometry(W, H)), keep(new THREE.MeshLambertMaterial({ map: texture })));
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.copy(center);
+  const ground = new THREE.Mesh(floorGeometry(W, H, props.current.holes, rotation),
+    keep(new THREE.MeshLambertMaterial({ map: texture, side: THREE.DoubleSide }))); // vu d'en dessous : un plafond
   ground.receiveShadow = true;
   scene.add(ground);
 
@@ -256,6 +285,10 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   function setLayers(layers: Layer3D[]) {
     clear(layerGroup);
     for (const l of layers) {
+      // Tout l'étage dans un groupe placé à sa hauteur et à son décalage : sol, murs et volumes en coordonnées de sa carte.
+      const level = new THREE.Group();
+      level.position.set(l.x, l.y, l.z);
+      layerGroup.add(level);
       const opacity = l.y > 0 ? 0.22 : 0.55;
       const ghost = () => new THREE.MeshLambertMaterial({ color: "#8b8276", transparent: true, opacity, depthWrite: false });
       const floorMaterial = new THREE.MeshLambertMaterial({ color: l.imageUrl ? "#ffffff" : "#1f2937", transparent: true,
@@ -264,16 +297,13 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
         floorMaterial.map = new THREE.TextureLoader().load(l.imageUrl, () => render());
         floorMaterial.map.colorSpace = THREE.SRGBColorSpace;
       }
-      const floor = new THREE.Mesh(new THREE.PlaneGeometry(l.width, l.height), floorMaterial);
-      floor.rotation.x = -Math.PI / 2;
-      floor.position.set(l.width / 2, l.y, l.height / 2);
-      layerGroup.add(floor);
+      level.add(new THREE.Mesh(floorGeometry(l.width, l.height, l.holes, l.rotation), floorMaterial));
       if (l.walls.length) {
         const walls = new THREE.InstancedMesh(box, ghost(), l.walls.length);
-        l.walls.forEach((s, i) => walls.setMatrixAt(i, segmentMatrix(...s, WALL_H, WALL_T, l.y)));
-        layerGroup.add(walls);
+        l.walls.forEach((s, i) => walls.setMatrixAt(i, segmentMatrix(...s, WALL_H, WALL_T)));
+        level.add(walls);
       }
-      for (const v of l.volumes) layerGroup.add(volumeMesh(v, ghost(), l.y));
+      for (const v of l.volumes) level.add(volumeMesh(v, ghost()));
     }
     render();
   }
@@ -505,7 +535,13 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
   let disposed = false;
   return {
     setWalls, setVolumes, setLayers, setLights, setTokens, setFog,
+    setHoles(holes: Hole3D[]) {
+      ground.geometry.dispose();
+      ground.geometry = floorGeometry(W, H, holes, rotation);
+      render();
+    },
     dispose() {
+      ground.geometry.dispose();
       disposed = true;
       cancelAnimationFrame(frame);
       observer.disconnect();

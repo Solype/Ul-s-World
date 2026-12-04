@@ -31,8 +31,8 @@ from app.db import get_session
 from app.models import MapToken, Room, RoomMap, User
 from app.realtime.manager import manager, room_channel
 from app.schemas import (
-    DoorRead, DoorUpdate, LightRead, MapPing, MapRead, MapSummary, MapUpdate, TokenMove, TokenRead, UvttFile, UvttPoint,
-    Volume, VolumesUpdate,
+    DoorRead, DoorUpdate, Hole, HolesUpdate, LightRead, MapPing, MapRead, MapRotate, MapSummary, MapUpdate, TokenMove,
+    TokenRead, UvttFile, UvttPoint, Volume, VolumesUpdate,
 )
 
 router = APIRouter(prefix="/rooms", tags=["cartes"])
@@ -61,11 +61,36 @@ def _image_type(data: bytes) -> str | None:
 
 def _read(m: RoomMap, gm_view: bool) -> MapRead:
     return MapRead(id=m.id, name=m.name, active=m.active, base_id=m.base_id, elevation=m.elevation,
+                   offset_x=m.offset_x, offset_y=m.offset_y, rotation=m.rotation,
                    width=m.width, height=m.height, pixels_per_grid=m.pixels_per_grid, walls=m.walls,
                    doors=[DoorRead(id=n, a=d["a"], b=d["b"], closed=d["closed"]) for n, d in enumerate(m.doors)],
                    lights=[LightRead(**light) for light in m.lights or []],
                    volumes=[Volume(**v) for v in m.volumes or []],
+                   holes=[Hole(**h) for h in m.holes or []],
                    tokens=map_tokens(m, gm_view))
+
+
+def _rotate_quarter(m: RoomMap, clockwise: bool) -> None:
+    """Un quart de tour de toute la carte : (x, y) devient (H - y, x) dans le sens horaire, (y, W - x) sinon, et la
+    largeur et la hauteur s'échangent. L'image n'est pas touchée (pas de bibliothèque d'images sur le serveur) :
+    `rotation` dit au client de la dessiner tournée."""
+    w, h = m.width, m.height
+    at = (lambda x, y: [round(h - y, 3), round(x, 3)]) if clockwise else (lambda x, y: [round(y, 3), round(w - x, 3)])  # noqa: E731
+
+    def rect(r: dict) -> dict:
+        # Deux coins opposés tournés, puis le rectangle qui les contient.
+        (x1, y1), (x2, y2) = at(r["x"], r["y"]), at(r["x"] + r["w"], r["y"] + r["h"])
+        return {**r, "x": min(x1, x2), "y": min(y1, y2), "w": r["h"], "h": r["w"]}
+
+    m.walls = [at(x1, y1) + at(x2, y2) for x1, y1, x2, y2 in m.walls]
+    m.doors = [{**d, "a": at(*d["a"]), "b": at(*d["b"])} for d in m.doors]
+    m.lights = [{**light, **dict(zip("xy", at(light["x"], light["y"])))} for light in m.lights or []]
+    m.volumes = [rect(v) for v in m.volumes or []]
+    m.holes = [rect(r) for r in m.holes or []]
+    for t in m.tokens:
+        t.x, t.y = at(t.x, t.y)
+    m.width, m.height = h, w
+    m.rotation = (m.rotation + (90 if clockwise else 270)) % 360
 
 
 def _map_or_404(room: Room, map_id: int, user: User) -> RoomMap:
@@ -164,8 +189,14 @@ def update_map(room_id: int, map_id: int, payload: MapUpdate, background: Backgr
             for m in room.maps:
                 m.active = m is base
         target.base_id = base.id if base is not None else None
+        if base is None:  # carte seule : un ancien décalage la décalerait encore si on la rempile ailleurs
+            target.offset_x = target.offset_y = 0
     if payload.elevation is not None:
         target.elevation = payload.elevation
+    if payload.offset_x is not None:
+        target.offset_x = payload.offset_x
+    if payload.offset_y is not None:
+        target.offset_y = payload.offset_y
     if payload.active is not None:
         # Montrer un étage, c'est montrer son bâtiment : la base porte `active`.
         shown = next(m for m in room.maps if m.id == (target.base_id or target.id))
@@ -202,6 +233,33 @@ def set_volumes(room_id: int, map_id: int, payload: VolumesUpdate, background: B
     m.volumes = [v.model_dump() for v in payload.volumes]
     session.commit()
     background.add_task(manager.broadcast, room_channel(room_id), {"type": "room.map", "id": m.id})
+    return _read(m, gm_view=True)
+
+
+@router.put("/{room_id}/maps/{map_id}/holes", response_model=MapRead, summary="Trous dessinés dans la carte (MJ)")
+def set_holes(room_id: int, map_id: int, payload: HolesUpdate, background: BackgroundTasks,
+              user: User = Depends(current_user), session: Session = Depends(get_session)) -> MapRead:
+    """Remplace tous les trous de la carte : le sol 3D y est découpé, on voit l'étage du dessous."""
+    room = room_or_404(session, room_id, user, gm_only=True)
+    m = _map_or_404(room, map_id, user)
+    if any(r.x < 0 or r.y < 0 or r.x + r.w > m.width or r.y + r.h > m.height for r in payload.holes):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Trou hors de la carte")
+    m.holes = [r.model_dump() for r in payload.holes]
+    session.commit()
+    background.add_task(manager.broadcast, room_channel(room_id), {"type": "room.map", "id": m.id})
+    return _read(m, gm_view=True)
+
+
+@router.post("/{room_id}/maps/{map_id}/rotate", response_model=MapRead, summary="Tourner la carte d'un quart de tour (MJ)")
+def rotate_map(room_id: int, map_id: int, payload: MapRotate, background: BackgroundTasks,
+               user: User = Depends(current_user), session: Session = Depends(get_session)) -> MapRead:
+    """Toute la carte tourne : murs, portes, lumières, volumes, trous et pions avec l'image."""
+    room = room_or_404(session, room_id, user, gm_only=True)
+    m = _map_or_404(room, map_id, user)
+    _rotate_quarter(m, payload.clockwise)
+    session.commit()
+    background.add_task(manager.broadcast, room_channel(room_id), {"type": "room.map", "id": m.id})
+    _notify_maps(background, room_id)  # la rotation figure dans la liste (empilement 3D des autres étages)
     return _read(m, gm_view=True)
 
 

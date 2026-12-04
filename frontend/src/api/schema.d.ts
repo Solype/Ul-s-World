@@ -762,6 +762,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/rooms/{room_id}/maps/{map_id}/holes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Trous dessinés dans la carte (MJ)
+         * @description Remplace tous les trous de la carte : le sol 3D y est découpé, on voit l'étage du dessous.
+         */
+        put: operations["set_holes_api_rooms__room_id__maps__map_id__holes_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/rooms/{room_id}/maps/{map_id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tourner la carte d'un quart de tour (MJ)
+         * @description Toute la carte tourne : murs, portes, lumières, volumes, trous et pions avec l'image.
+         */
+        post: operations["rotate_map_api_rooms__room_id__maps__map_id__rotate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/rooms/{room_id}/maps/{map_id}/image": {
         parameters: {
             query?: never;
@@ -1817,6 +1857,28 @@ export interface components {
             detail?: components["schemas"]["ValidationError"][];
         };
         /**
+         * Hole
+         * @description Trou dessiné par le MJ (cage d'escalier, balcon) : rectangle en cases, découpé dans le sol en 3D.
+         */
+        Hole: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+            /** W */
+            w: number;
+            /** H */
+            h: number;
+        };
+        /**
+         * HolesUpdate
+         * @description Tous les trous de la carte (remplacent les précédents).
+         */
+        HolesUpdate: {
+            /** Holes */
+            holes: components["schemas"]["Hole"][];
+        };
+        /**
          * InstanceLayout
          * @description Disposition des personnages en jeu : `loose` (hors groupe) puis les groupes, chacun dans l'ordre.
          *     Chaque instance de la room y figure une fois. Un groupe existant qui n'y est plus est dissous.
@@ -1980,6 +2042,21 @@ export interface components {
              * @default 0
              */
             elevation?: number;
+            /**
+             * Offset X
+             * @default 0
+             */
+            offset_x?: number;
+            /**
+             * Offset Y
+             * @default 0
+             */
+            offset_y?: number;
+            /**
+             * Rotation
+             * @default 0
+             */
+            rotation?: number;
             /** Width */
             width: number;
             /** Height */
@@ -1997,8 +2074,24 @@ export interface components {
              * @default []
              */
             volumes?: components["schemas"]["Volume"][];
+            /**
+             * Holes
+             * @default []
+             */
+            holes?: components["schemas"]["Hole"][];
             /** Tokens */
             tokens: components["schemas"]["TokenRead"][];
+        };
+        /**
+         * MapRotate
+         * @description Un quart de tour, dans le sens horaire ou non.
+         */
+        MapRotate: {
+            /**
+             * Clockwise
+             * @default true
+             */
+            clockwise?: boolean;
         };
         /**
          * MapSummary
@@ -2019,12 +2112,28 @@ export interface components {
              * @default 0
              */
             elevation?: number;
+            /**
+             * Offset X
+             * @default 0
+             */
+            offset_x?: number;
+            /**
+             * Offset Y
+             * @default 0
+             */
+            offset_y?: number;
+            /**
+             * Rotation
+             * @default 0
+             */
+            rotation?: number;
         };
         /**
          * MapUpdate
          * @description Champs absents : inchangés. `active` à true montre la carte (son bâtiment : la base et ses étages) aux joueurs,
          *     à la place de l'autre ; à false, plus aucune carte pour eux. `base_id` : en faire un étage de cette carte, ou
-         *     null pour la remettre seule. `elevation` : hauteur de l'étage au-dessus de sa base, en cases.
+         *     null pour la remettre seule. `elevation` : hauteur de l'étage au-dessus de sa base, `offset_x`/`offset_y` : son
+         *     décalage sur elle, en cases.
          */
         MapUpdate: {
             /** Active */
@@ -2033,6 +2142,10 @@ export interface components {
             base_id?: number | null;
             /** Elevation */
             elevation?: number | null;
+            /** Offset X */
+            offset_x?: number | null;
+            /** Offset Y */
+            offset_y?: number | null;
         };
         /** Monitor */
         Monitor: {
@@ -4764,6 +4877,78 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["VolumesUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_holes_api_rooms__room_id__maps__map_id__holes_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                map_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HolesUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MapRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rotate_map_api_rooms__room_id__maps__map_id__rotate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                map_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MapRotate"];
             };
         };
         responses: {

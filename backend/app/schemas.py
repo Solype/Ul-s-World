@@ -604,16 +604,45 @@ class MapSummary(BaseModel):
     active: bool
     base_id: int | None = None
     elevation: float = 0
+    # Décalage d'un étage sur sa base, en cases.
+    offset_x: float = 0
+    offset_y: float = 0
+    # Quart de tour (0, 90, 180, 270, sens horaire) avec lequel dessiner l'image : tout le reste est déjà tourné.
+    rotation: int = 0
 
 
 class MapUpdate(BaseModel):
     """Champs absents : inchangés. `active` à true montre la carte (son bâtiment : la base et ses étages) aux joueurs,
     à la place de l'autre ; à false, plus aucune carte pour eux. `base_id` : en faire un étage de cette carte, ou
-    null pour la remettre seule. `elevation` : hauteur de l'étage au-dessus de sa base, en cases."""
+    null pour la remettre seule. `elevation` : hauteur de l'étage au-dessus de sa base, `offset_x`/`offset_y` : son
+    décalage sur elle, en cases."""
 
     active: bool | None = None
     base_id: int | None = None
     elevation: float | None = Field(None, allow_inf_nan=False, ge=-100, le=100)
+    offset_x: float | None = Field(None, allow_inf_nan=False, ge=-500, le=500)
+    offset_y: float | None = Field(None, allow_inf_nan=False, ge=-500, le=500)
+
+
+class MapRotate(BaseModel):
+    """Un quart de tour, dans le sens horaire ou non."""
+
+    clockwise: bool = True
+
+
+class Hole(BaseModel):
+    """Trou dessiné par le MJ (cage d'escalier, balcon) : rectangle en cases, découpé dans le sol en 3D."""
+
+    x: Coord
+    y: Coord
+    w: float = Field(allow_inf_nan=False, gt=0, le=500)
+    h: float = Field(allow_inf_nan=False, gt=0, le=500)
+
+
+class HolesUpdate(BaseModel):
+    """Tous les trous de la carte (remplacent les précédents)."""
+
+    holes: list[Hole] = Field(max_length=200)
 
 
 class Volume(BaseModel):
@@ -644,4 +673,5 @@ class MapRead(MapSummary):
     doors: list[DoorRead]
     lights: list[LightRead]
     volumes: list[Volume] = []
+    holes: list[Hole] = []
     tokens: list[TokenRead]

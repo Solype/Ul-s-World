@@ -145,6 +145,14 @@ class RoomMap(Base):
     volumes: Mapped[list] = mapped_column(JSON, default=list)
     base_id: Mapped[int | None] = mapped_column(ForeignKey("room_maps.id", ondelete="SET NULL"), index=True)
     elevation: Mapped[float] = mapped_column(Float, default=0)
+    # Décalage d'un étage sur sa base, en cases (alignement des escaliers en 3D).
+    offset_x: Mapped[float] = mapped_column(Float, default=0)
+    offset_y: Mapped[float] = mapped_column(Float, default=0)
+    # Quarts de tour (degrés, sens horaire) de l'image téléversée. Murs, portes, pions... sont déjà tournés : seule
+    # l'image, gardée telle quelle, est dessinée tournée par le client.
+    rotation: Mapped[int] = mapped_column(Integer, default=0)
+    # Trous dessinés par le MJ (cage d'escalier, balcon) : [{"x", "y", "w", "h"}] en cases. Le sol 3D y est découpé.
+    holes: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     tokens: Mapped[list["MapToken"]] = relationship(back_populates="map", cascade="all, delete-orphan",

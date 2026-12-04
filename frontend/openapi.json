@@ -2539,6 +2539,130 @@
         }
       }
     },
+    "/api/rooms/{room_id}/maps/{map_id}/holes": {
+      "put": {
+        "tags": [
+          "cartes"
+        ],
+        "summary": "Trous dessinés dans la carte (MJ)",
+        "description": "Remplace tous les trous de la carte : le sol 3D y est découpé, on voit l'étage du dessous.",
+        "operationId": "set_holes_api_rooms__room_id__maps__map_id__holes_put",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HolesUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rooms/{room_id}/maps/{map_id}/rotate": {
+      "post": {
+        "tags": [
+          "cartes"
+        ],
+        "summary": "Tourner la carte d'un quart de tour (MJ)",
+        "description": "Toute la carte tourne : murs, portes, lumières, volumes, trous et pions avec l'image.",
+        "operationId": "rotate_map_api_rooms__room_id__maps__map_id__rotate_post",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "map_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Map Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MapRotate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MapRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/rooms/{room_id}/maps/{map_id}/image": {
       "get": {
         "tags": [
@@ -4669,6 +4793,61 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "Hole": {
+        "properties": {
+          "x": {
+            "type": "number",
+            "maximum": 10000.0,
+            "minimum": -10000.0,
+            "title": "X"
+          },
+          "y": {
+            "type": "number",
+            "maximum": 10000.0,
+            "minimum": -10000.0,
+            "title": "Y"
+          },
+          "w": {
+            "type": "number",
+            "maximum": 500.0,
+            "exclusiveMinimum": 0.0,
+            "title": "W"
+          },
+          "h": {
+            "type": "number",
+            "maximum": 500.0,
+            "exclusiveMinimum": 0.0,
+            "title": "H"
+          }
+        },
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "w",
+          "h"
+        ],
+        "title": "Hole",
+        "description": "Trou dessiné par le MJ (cage d'escalier, balcon) : rectangle en cases, découpé dans le sol en 3D."
+      },
+      "HolesUpdate": {
+        "properties": {
+          "holes": {
+            "items": {
+              "$ref": "#/components/schemas/Hole"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Holes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "holes"
+        ],
+        "title": "HolesUpdate",
+        "description": "Tous les trous de la carte (remplacent les précédents)."
+      },
       "InstanceLayout": {
         "properties": {
           "loose": {
@@ -4975,6 +5154,21 @@
             "title": "Elevation",
             "default": 0
           },
+          "offset_x": {
+            "type": "number",
+            "title": "Offset X",
+            "default": 0
+          },
+          "offset_y": {
+            "type": "number",
+            "title": "Offset Y",
+            "default": 0
+          },
+          "rotation": {
+            "type": "integer",
+            "title": "Rotation",
+            "default": 0
+          },
           "width": {
             "type": "number",
             "title": "Width"
@@ -5019,6 +5213,14 @@
             "title": "Volumes",
             "default": []
           },
+          "holes": {
+            "items": {
+              "$ref": "#/components/schemas/Hole"
+            },
+            "type": "array",
+            "title": "Holes",
+            "default": []
+          },
           "tokens": {
             "items": {
               "$ref": "#/components/schemas/TokenRead"
@@ -5042,6 +5244,18 @@
         ],
         "title": "MapRead",
         "description": "Une carte. `tokens` : pour un joueur, le serveur ne garde que les pions qu'un PJ voit (vision de groupe) ;\nles PJ sont toujours là. L'image est sur `GET .../maps/{id}/image`."
+      },
+      "MapRotate": {
+        "properties": {
+          "clockwise": {
+            "type": "boolean",
+            "title": "Clockwise",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "MapRotate",
+        "description": "Un quart de tour, dans le sens horaire ou non."
       },
       "MapSummary": {
         "properties": {
@@ -5071,6 +5285,21 @@
           "elevation": {
             "type": "number",
             "title": "Elevation",
+            "default": 0
+          },
+          "offset_x": {
+            "type": "number",
+            "title": "Offset X",
+            "default": 0
+          },
+          "offset_y": {
+            "type": "number",
+            "title": "Offset Y",
+            "default": 0
+          },
+          "rotation": {
+            "type": "integer",
+            "title": "Rotation",
             "default": 0
           }
         },
@@ -5119,11 +5348,37 @@
               }
             ],
             "title": "Elevation"
+          },
+          "offset_x": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 500.0,
+                "minimum": -500.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset X"
+          },
+          "offset_y": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 500.0,
+                "minimum": -500.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offset Y"
           }
         },
         "type": "object",
         "title": "MapUpdate",
-        "description": "Champs absents : inchangés. `active` à true montre la carte (son bâtiment : la base et ses étages) aux joueurs,\nà la place de l'autre ; à false, plus aucune carte pour eux. `base_id` : en faire un étage de cette carte, ou\nnull pour la remettre seule. `elevation` : hauteur de l'étage au-dessus de sa base, en cases."
+        "description": "Champs absents : inchangés. `active` à true montre la carte (son bâtiment : la base et ses étages) aux joueurs,\nà la place de l'autre ; à false, plus aucune carte pour eux. `base_id` : en faire un étage de cette carte, ou\nnull pour la remettre seule. `elevation` : hauteur de l'étage au-dessus de sa base, `offset_x`/`offset_y` : son\ndécalage sur elle, en cases."
       },
       "Monitor": {
         "properties": {

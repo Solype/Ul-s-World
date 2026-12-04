@@ -1,13 +1,14 @@
 import {
-  Box, Boxes, Eye, EyeOff, Grid3x3, Layers, LocateFixed, Map as MapIcon, Maximize, Maximize2, Minimize, Ruler, Trash2,
-  Upload, X, ZoomIn, ZoomOut,
+  ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Boxes, ChevronsDown, ChevronsUp, Eye, EyeOff, Grid3x3, Layers,
+  LocateFixed, Map as MapIcon, Maximize, Maximize2, Minimize, RotateCcw, RotateCw, Ruler, SquareDashed, Trash2, Upload,
+  X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import {
   lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type MouseEvent, type PointerEvent,
 } from "react";
-import { api, type CharacterKind, type Instance, type MapSummary, type MapToken, type MapVolume, type MonitorDef,
-  type RoomMap } from "@/api/client";
+import { api, type CharacterKind, type Instance, type MapHole, type MapSummary, type MapToken, type MapUpdate,
+  type MapVolume, type MonitorDef, type RoomMap } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -39,6 +40,8 @@ type Props = {
   defs?: Record<string, MonitorDef>;
   /** MJ : remplacer les volumes dessinés sur la carte. Absent : pas d'outil « Volume ». */
   onVolumes?: (volumes: MapVolume[]) => void;
+  /** MJ : remplacer les trous dessinés dans la carte. Absent : pas d'outil « Trou ». */
+  onHoles?: (holes: MapHole[]) => void;
   /** Le bâtiment de la carte (elle comprise) : les autres étages sont empilés, translucides, dans la vue 3D. */
   floors?: MapSummary[];
 };
@@ -61,6 +64,10 @@ const clampCell = (c: number) => Math.min(Math.max(c, CELL_MIN), CELL_MAX);
 /** Les quatre côtés d'un volume : ils bloquent la vue comme des murs (comme `app/vision.py`). */
 const volumeEdges = ({ x, y, w, h }: MapVolume): Segment[] =>
   [[x, y, x + w, y], [x + w, y, x + w, y + h], [x + w, y + h, x, y + h], [x, y + h, x, y]];
+/** L'image téléversée n'est jamais tournée : on la dessine tournée de `rotation` (quarts de tour horaires) dans une
+ * carte de W × H cases (déjà tournée), comme `_rotate_quarter` du serveur a tourné tout le reste. */
+const imageTransform = (rotation: number, W: number, H: number) =>
+  ({ 90: `translate(${W} 0) rotate(90)`, 180: `translate(${W} ${H}) rotate(180)`, 270: `translate(0 ${H}) rotate(270)` })[rotation];
 /** Hauteur d'une carte dans son bâtiment, en cases : la base est au niveau 0. */
 export const floorLevel = (m: { base_id?: number | null; elevation?: number }) => (m.base_id ? m.elevation ?? 0 : 0);
 /** Anneaux des moniteurs autour d'un pion (en cases) : le premier juste hors du pion, les suivants vers l'extérieur. */
@@ -120,7 +127,7 @@ type Gesture =
  * zoomer ; double-clic ou appui long pour montrer un endroit aux autres ; la règle mesure en cases.
  */
 export default function MapView({
-  roomId, map, instances, isGM, canMove, onMove, onDoor, pings = [], onPing, userId, defs, onVolumes, floors,
+  roomId, map, instances, isGM, canMove, onMove, onDoor, pings = [], onPing, userId, defs, onVolumes, onHoles, floors,
 }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const svg = useRef<SVGSVGElement>(null);
@@ -131,14 +138,16 @@ export default function MapView({
   const [playerView, setPlayerView] = useState(false);
   const [placing, setPlacing] = useState<number | null>(null);
   const [drag, setDrag] = useState<{ id: number; x: number; y: number } | null>(null);
-  const storeKey = exploredKey(roomId, map.id);
+  // Le déjà-vu est en coordonnées de la carte : une carte tournée a le sien (et retrouve l'ancien si on la remet).
+  const storeKey = exploredKey(roomId, map.id) + (map.rotation ? `.${map.rotation}` : "");
   const [explored, setExplored] = useState<string[]>(() => loadExplored(storeKey));
   const [view, setView] = useState<"2d" | "3d">(() => load(VIEW_KEY) === "3d" ? "3d" : "2d");
   const [grid, setGrid] = useState(() => load(GRID_KEY) === "1");
   const [measuring, setMeasuring] = useState(false);
   const [ruler, setRuler] = useState<{ a: Point; b: Point } | null>(null);
-  // Outil « Volume » (MJ) : glisser de case en case trace un bloc de `volumeHeight` cases ; toucher un bloc l'efface.
-  const [drawing, setDrawing] = useState(false);
+  // Outils « Volume » et « Trou » (MJ) : glisser de case en case trace un bloc de `volumeHeight` cases, ou un trou ;
+  // toucher un bloc (un trou) l'efface.
+  const [drawing, setDrawing] = useState<"volume" | "hole" | null>(null);
   const [volumeHeight, setVolumeHeight] = useState(1);
   const [sketch, setSketch] = useState<{ a: Point; b: Point } | null>(null);
   const toggleView = () => setView((v) => { const next = v === "3d" ? "2d" : "3d"; save(VIEW_KEY, next); return next; });
@@ -232,7 +241,7 @@ export default function MapView({
       setPlacing(null);
       setRuler(null);
       setMeasuring(false);
-      setDrawing(false);
+      setDrawing(null);
       setSketch(null);
     };
     window.addEventListener("keydown", key);
@@ -405,20 +414,22 @@ export default function MapView({
     Math.min(Math.max(Math.floor(p.x), 0), Math.ceil(map.width) - 1),
     Math.min(Math.max(Math.floor(p.y), 0), Math.ceil(map.height) - 1),
   ];
-  /** Fin du tracé : un bloc qui couvre les cases de départ et d'arrivée. Une seule case touchée dans un bloc : on l'efface. */
+  /** Fin du tracé : un bloc (un trou) qui couvre les cases de départ et d'arrivée. Une seule case touchée dans un bloc
+   * (un trou) : on l'efface. */
   const finishVolume = () => {
     const s = sketch;
     setSketch(null);
-    if (!s || !onVolumes) return;
-    const volumes = map.volumes ?? [];
+    const save = drawing === "hole" ? onHoles : onVolumes;
+    if (!s || !save) return;
+    const shapes: MapHole[] = (drawing === "hole" ? map.holes : map.volumes) ?? [];
     const [[ax, ay], [bx, by]] = [s.a, s.b];
     if (ax === bx && ay === by) {
-      const hit = volumes.findIndex((v) => ax + 0.5 > v.x && ax + 0.5 < v.x + v.w && ay + 0.5 > v.y && ay + 0.5 < v.y + v.h);
-      if (hit >= 0) return onVolumes(volumes.filter((_, n) => n !== hit));
+      const hit = shapes.findIndex((v) => ax + 0.5 > v.x && ax + 0.5 < v.x + v.w && ay + 0.5 > v.y && ay + 0.5 < v.y + v.h);
+      if (hit >= 0) return save(shapes.filter((_, n) => n !== hit) as MapVolume[]);
     }
     const x = Math.min(ax, bx), y = Math.min(ay, by);
-    onVolumes([...volumes, { x, y, w: Math.min(Math.max(ax, bx) + 1, map.width) - x,
-      h: Math.min(Math.max(ay, by) + 1, map.height) - y, height: volumeHeight }]);
+    const shape = { x, y, w: Math.min(Math.max(ax, bx) + 1, map.width) - x, h: Math.min(Math.max(ay, by) + 1, map.height) - y };
+    save([...shapes, drawing === "hole" ? shape : { ...shape, height: volumeHeight }] as MapVolume[]);
   };
 
   const pointerCancel = (e: PointerEvent<SVGSVGElement>) => {
@@ -437,7 +448,7 @@ export default function MapView({
     await onMove(id, snap(p.x, map.width), snap(p.y, map.height));
   };
 
-  const W = map.width, H = map.height;
+  const W = map.width, H = map.height, rotation = map.rotation ?? 0;
   const movable = instances.filter(canMove);
   const placingName = placing !== null && byId.has(placing) ? fullName(byId.get(placing)!) : null;
   const px = cell ? 1 / cell : 0.02; // un pixel écran, en cases : traits et textes de taille constante
@@ -462,22 +473,33 @@ export default function MapView({
   // byId change avec les instances : moniteurs et statuts à jour.
   const volumes3d = useMemo(() => map.volumes ?? [], [map.volumes]);
   // Autres étages du bâtiment, lus seulement en 3D. Sous le brouillard, une dalle sans plan : rien à révéler.
-  const otherFloors = (floors ?? []).filter((f) => f.id !== map.id).map((f) => f.id).join(",");
+  // Relue aussi quand un étage tourne (ses murs ont bougé).
+  const otherFloors = (floors ?? []).filter((f) => f.id !== map.id).map((f) => `${f.id}:${f.rotation}`).join(",");
   const [floorMaps, setFloorMaps] = useState<RoomMap[]>([]);
   useEffect(() => {
     if (view !== "3d" || !otherFloors) return setFloorMaps([]);
     let alive = true;
-    Promise.all(otherFloors.split(",").map((id) => api.GET("/api/rooms/{room_id}/maps/{map_id}",
-      { params: { path: { room_id: roomId, map_id: Number(id) } } }).then(({ data }) => data)))
+    Promise.all(otherFloors.split(",").map((key) => api.GET("/api/rooms/{room_id}/maps/{map_id}",
+      { params: { path: { room_id: roomId, map_id: Number(key.split(":")[0]) } } }).then(({ data }) => data)))
       .then((list) => { if (alive) setFloorMaps(list.filter((m): m is RoomMap => !!m)); });
     return () => { alive = false; };
   }, [view, otherFloors, roomId]);
-  const level = floorLevel(map);
-  const layers3d = useMemo(() => floorMaps.map((m) => ({
-    id: m.id, y: floorLevel(m) - level, width: m.width, height: m.height,
-    imageUrl: fog ? undefined : `/api/rooms/${roomId}/maps/${m.id}/image`,
-    walls: fog ? [] : m.walls as Segment[], volumes: fog ? [] : m.volumes ?? [],
-  })), [floorMaps, fog, level, roomId]); // pas `map` : il change à chaque pion déplacé, les textures se rechargeraient
+  // Hauteur et décalage dans le bâtiment : lus dans la liste des cartes (`floors`), tenue à jour quand le MJ les change.
+  const placement = (m: MapSummary) => {
+    const s = floors?.find((f) => f.id === m.id) ?? m;
+    return { level: floorLevel(s), x: s.base_id ? s.offset_x ?? 0 : 0, z: s.base_id ? s.offset_y ?? 0 : 0 };
+  };
+  const here = placement(map);
+  const layerKey = (floors ?? []).map((f) => `${f.id}:${floorLevel(f)}:${f.offset_x}:${f.offset_y}`).join(",");
+  const layers3d = useMemo(() => floorMaps.map((m) => {
+    const at = placement(m);
+    return { id: m.id, y: at.level - here.level, x: at.x - here.x, z: at.z - here.z, width: m.width, height: m.height,
+      rotation: m.rotation ?? 0, holes: m.holes ?? [],
+      imageUrl: fog ? undefined : `/api/rooms/${roomId}/maps/${m.id}/image`,
+      walls: fog ? [] : m.walls as Segment[], volumes: fog ? [] : m.volumes ?? [] };
+  // pas `map` : il change à chaque pion déplacé, les textures se rechargeraient ; `layerKey` dit si un étage a bougé
+  }), [floorMaps, fog, layerKey, roomId]);
+  const holes3d = useMemo(() => map.holes ?? [], [map.holes]);
   const fog3d = useMemo(() => fog ? { seen, explored: explored.map(parsePoints) } : null, [fog, seen, explored]);
   const walls3d = useMemo(() => map.walls as Segment[], [map.walls]);
   const drop3d = async (id: number, x3: number, y3: number) => {
@@ -530,14 +552,22 @@ export default function MapView({
             title={grid ? "Cacher la grille" : "Afficher la grille"} onClick={toggleGrid}><Grid3x3 /></Button>
           <Button variant={measuring ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={measuring}
             aria-label="Mesurer" title="Glisser d'une case à une autre pour mesurer la distance (Échap pour arrêter)"
-            onClick={() => { setMeasuring((m) => !m); setRuler(null); setPlacing(null); setDrawing(false); }}>
+            onClick={() => { setMeasuring((m) => !m); setRuler(null); setPlacing(null); setDrawing(null); }}>
             <Ruler data-icon="inline-start" /><span className={label}>Mesurer</span>
           </Button>
           {onVolumes && (
-            <Button variant={drawing ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9" aria-pressed={drawing}
-              aria-label="Volume" title="Dessiner des volumes (estrade, pilier, caisse) : ils bloquent la vue"
-              onClick={() => { setDrawing((d) => !d); setMeasuring(false); setRuler(null); setPlacing(null); }}>
+            <Button variant={drawing === "volume" ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9"
+              aria-pressed={drawing === "volume"} aria-label="Volume" title="Dessiner des volumes (estrade, pilier, caisse) : ils bloquent la vue"
+              onClick={() => { setDrawing((d) => d === "volume" ? null : "volume"); setMeasuring(false); setRuler(null); setPlacing(null); }}>
               <Boxes data-icon="inline-start" /><span className={label}>Volume</span>
+            </Button>
+          )}
+          {onHoles && (
+            <Button variant={drawing === "hole" ? "secondary" : "ghost"} size="sm" className="pointer-coarse:h-9"
+              aria-pressed={drawing === "hole"} aria-label="Trou"
+              title="Dessiner des trous (cage d'escalier, balcon) : en 3D, le sol y est ouvert sur l'étage du dessous"
+              onClick={() => { setDrawing((d) => d === "hole" ? null : "hole"); setMeasuring(false); setRuler(null); setPlacing(null); }}>
+              <SquareDashed data-icon="inline-start" /><span className={label}>Trou</span>
             </Button>
           )}
         </>}
@@ -560,9 +590,10 @@ export default function MapView({
           <span className="flex-1">
             {placingName ? `Touche une case pour poser ${placingName}`
               : measuring ? "Glisse d'une case à une autre pour mesurer"
+              : drawing === "hole" ? "Glisse pour dessiner un trou · touche un trou pour l'effacer"
               : "Glisse pour dessiner un volume · touche un volume pour l'effacer"}
           </span>
-          {drawing && !placingName && !measuring && (
+          {drawing === "volume" && !placingName && !measuring && (
             <label className="flex items-center gap-1 text-xs text-muted-foreground">
               Hauteur
               <Input type="number" min={0.5} max={50} step={0.5} value={volumeHeight} className="h-7 w-16"
@@ -571,14 +602,15 @@ export default function MapView({
             </label>
           )}
           <Button variant="ghost" size="icon-xs" className="pointer-coarse:size-8" aria-label="Annuler"
-            onClick={() => { setPlacing(null); setMeasuring(false); setRuler(null); setDrawing(false); setSketch(null); }}><X /></Button>
+            onClick={() => { setPlacing(null); setMeasuring(false); setRuler(null); setDrawing(null); setSketch(null); }}><X /></Button>
         </div>
       )}
 
       {view === "3d" ? (
         <Suspense fallback={<div className="flex h-[75svh] items-center justify-center rounded-lg border text-sm text-muted-foreground">
           Chargement de la 3D…</div>}>
-          <MapScene3D imageUrl={`/api/rooms/${roomId}/maps/${map.id}/image`} width={W} height={H} walls={walls3d}
+          <MapScene3D imageUrl={`/api/rooms/${roomId}/maps/${map.id}/image`} width={W} height={H} rotation={rotation}
+            holes={holes3d} walls={walls3d}
             doors={map.doors} lights={map.lights} volumes={volumes3d} layers={layers3d} tokens={tokens3d} fog={fog3d}
             placing={placing !== null}
             onDoor={isGM ? onDoor : undefined} onGround={ground3d} onDrop={drop3d} fill={full} />
@@ -592,7 +624,8 @@ export default function MapView({
           onClick={click} onDoubleClick={(e) => { if (placing === null && !measuring && !drawing) ping(toMap(e)); }}
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerCancel}
           onContextMenu={(e) => e.preventDefault()}>
-          <image href={`/api/rooms/${roomId}/maps/${map.id}/image`} width={W} height={H} preserveAspectRatio="none" />
+          <image href={`/api/rooms/${roomId}/maps/${map.id}/image`} preserveAspectRatio="none"
+            width={rotation % 180 ? H : W} height={rotation % 180 ? W : H} transform={imageTransform(rotation, W, H)} />
           {grid && (
             <>
               <pattern id={gridId} width={1} height={1} patternUnits="userSpaceOnUse">
@@ -619,6 +652,11 @@ export default function MapView({
                 dominantBaseline="central" fill="white" stroke="black" strokeWidth={px * 3} paintOrder="stroke">
                 ↑{String(v.height).replace(".", ",")}</text>
             </g>
+          ))}
+          {/* Trous : assombris, bord en tirets ; le plan reste lisible dessous (en 2D, l'étage du dessous n'est pas dessiné). */}
+          {(map.holes ?? []).map((r, n) => (
+            <rect key={n} x={r.x} y={r.y} width={r.w} height={r.h} pointerEvents="none" fill="rgba(0,0,0,0.45)"
+              stroke="#a78bfa" strokeWidth={px * 2} strokeDasharray={`${px * 6} ${px * 4}`} />
           ))}
           {sketch && (
             <rect x={Math.min(sketch.a[0], sketch.b[0])} y={Math.min(sketch.a[1], sketch.b[1])}
@@ -735,7 +773,7 @@ export default function MapView({
               <span key={i.id} className="inline-flex shrink-0 items-center">
                 <Button size="xs" className="pointer-coarse:h-9 pointer-coarse:px-3" variant={placing === i.id ? "default" : "outline"}
                   title={on ? "Déplacer : choisis puis touche une case" : "Poser sur la carte : choisis puis touche une case"}
-                  onClick={() => { setMeasuring(false); setRuler(null); setDrawing(false); setPlacing(placing === i.id ? null : i.id); }}>
+                  onClick={() => { setMeasuring(false); setRuler(null); setDrawing(null); setPlacing(placing === i.id ? null : i.id); }}>
                   <span className="size-2 rounded-full" style={{ background: COLORS[i.character.kind] }} />
                   {fullName(i)}{!on && " (hors carte)"}
                 </Button>
@@ -771,10 +809,14 @@ export const buildingOf = (maps: MapSummary[], mapId: number) => {
   return byBuilding(maps).filter((x) => x.id === baseId || x.base_id === baseId);
 };
 
-export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onFloor }: {
+const OFFSET_STEP = 0.5; // cases : un demi-pas suffit à caler un escalier sur celui du dessous
+
+export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onUpdate, onRotate }: {
   maps: MapSummary[]; mapId: number; onPick: (id: number) => void; onShow: (active: boolean) => void; onDelete: () => void;
-  /** En faire un étage de `base` (null : carte seule), à `elevation` cases au-dessus. */
-  onFloor: (base: number | null, elevation: number) => void;
+  /** Changer une carte de la room : en faire un étage, sa hauteur, son décalage. */
+  onUpdate: (id: number, patch: MapUpdate) => Promise<void>;
+  /** Tourner la carte regardée d'un quart de tour. */
+  onRotate: (clockwise: boolean) => void;
 }) {
   const current = maps.find((m) => m.id === mapId);
   // Montrer un étage, c'est montrer son bâtiment : la base porte `active`.
@@ -785,8 +827,20 @@ export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onFloor }: {
   useEffect(() => setElevation(String(current?.elevation ?? 0)), [current?.elevation, mapId]);
   const saveElevation = () => {
     const value = Math.min(Math.max(Number(elevation.replace(",", ".")) || 0, -100), 100);
-    if (current?.base_id && value !== current.elevation) onFloor(current.base_id, value);
+    if (current?.base_id && value !== current.elevation) void onUpdate(mapId, { elevation: value });
   };
+  // Les autres étages de la même base, voisins du dessus et du dessous : monter, c'est échanger sa hauteur avec lui.
+  const siblings = current?.base_id ? maps.filter((m) => m.base_id === current.base_id && m.id !== mapId) : [];
+  const here = current?.elevation ?? 0;
+  const above = siblings.filter((m) => floorLevel(m) > here).sort((a, b) => floorLevel(a) - floorLevel(b))[0];
+  const below = siblings.filter((m) => floorLevel(m) < here).sort((a, b) => floorLevel(b) - floorLevel(a))[0];
+  const swap = async (other: MapSummary) => {
+    await onUpdate(other.id, { elevation: here });
+    await onUpdate(mapId, { elevation: floorLevel(other) });
+  };
+  const nudge = (dx: number, dy: number) => current && void onUpdate(mapId, {
+    offset_x: (current.offset_x ?? 0) + dx * OFFSET_STEP, offset_y: (current.offset_y ?? 0) + dy * OFFSET_STEP });
+  const num = (v: number | undefined) => String(v ?? 0).replace(".", ",");
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Select value={String(mapId)} onValueChange={(v) => onPick(Number(v))}>
@@ -810,7 +864,7 @@ export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onFloor }: {
           const base = v === "none" ? null : Number(v);
           // Nouvel étage : 2 cases au-dessus du plus haut du bâtiment, s'il n'avait pas déjà sa hauteur.
           const top = Math.max(0, ...maps.filter((m) => m.base_id === base && m.id !== mapId).map(floorLevel));
-          onFloor(base, base === null ? 0 : current?.base_id ? current.elevation ?? 0 : top + 2);
+          void onUpdate(mapId, { base_id: base, elevation: base === null ? 0 : current?.base_id ? current.elevation ?? 0 : top + 2 });
         }}>
           <SelectTrigger size="sm" className="min-w-36" title="Poser cette carte sur une autre : un étage du même bâtiment">
             {/* Carte seule : l'invite plutôt que l'option choisie, pour qu'on comprenne à quoi sert le menu. */}
@@ -830,6 +884,28 @@ export function MapPicker({ maps, mapId, onPick, onShow, onDelete, onFloor }: {
           cases
         </label>
       )}
+      {current?.base_id && <>
+        <span className="flex items-center">
+          <Button variant="ghost" size="icon-sm" aria-label="Monter d'un étage" title={above ? `Passer au-dessus de ${above.name}` : "Déjà l'étage du haut"}
+            disabled={!above} onClick={() => above && void swap(above)}><ChevronsUp /></Button>
+          <Button variant="ghost" size="icon-sm" aria-label="Descendre d'un étage" title={below ? `Passer sous ${below.name}` : "Déjà l'étage du bas (sous la base : hauteur négative)"}
+            disabled={!below} onClick={() => below && void swap(below)}><ChevronsDown /></Button>
+        </span>
+        {/* Décalage sur la base : pour caler en 3D un escalier sur celui de l'étage du dessous. */}
+        <span className="flex items-center text-sm text-muted-foreground" title="Décaler l'étage sur sa base (en 3D), par demi-case">
+          {([[ArrowLeft, -1, 0, "à gauche"], [ArrowUp, 0, -1, "vers le haut"], [ArrowDown, 0, 1, "vers le bas"],
+            [ArrowRight, 1, 0, "à droite"]] as const).map(([Icon, dx, dy, where]) => (
+            <Button key={where} variant="ghost" size="icon-sm" aria-label={`Décaler ${where}`} onClick={() => nudge(dx, dy)}><Icon /></Button>
+          ))}
+          <span className="ml-1 tabular-nums">{num(current.offset_x)} ; {num(current.offset_y)}</span>
+        </span>
+      </>}
+      <span className="flex items-center">
+        <Button variant="ghost" size="icon-sm" aria-label="Tourner à gauche" title="Tourner la carte d'un quart de tour (murs, portes et pions compris)"
+          onClick={() => onRotate(false)}><RotateCcw /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Tourner à droite" title="Tourner la carte d'un quart de tour (murs, portes et pions compris)"
+          onClick={() => onRotate(true)}><RotateCw /></Button>
+      </span>
       <Button variant="ghost" size="icon-sm" aria-label="Supprimer la carte" title="Supprimer la carte" onClick={onDelete}>
         <Trash2 />
       </Button>

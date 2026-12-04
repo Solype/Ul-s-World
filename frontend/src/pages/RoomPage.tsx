@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { toast } from "sonner";
 import {
   api, type Character, type ChatMessage, type Instance, type InstanceVisibility, type Room, type RoomCharacter, type RoomGroup,
-  type MapSummary, type MapVolume, type RoomMap, type UserPublic,
+  type MapHole, type MapSummary, type MapUpdate, type MapVolume, type RoomMap, type UserPublic,
 } from "@/api/client";
 import { useUser } from "@/auth/AuthContext";
 import type { DamageInput } from "@/components/room/DamagePopover";
@@ -217,11 +217,25 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
     // Ses étages restent, en cartes seules.
     else setMaps((list) => list?.filter((m) => m.id !== mapId).map((m) => (m.base_id === mapId ? { ...m, base_id: null } : m)));
   };
-  const setFloor = async (mapId: number, base: number | null, elevation: number) => {
-    const { data, error } = await api.PATCH("/api/rooms/{room_id}/maps/{map_id}",
-      { params: { path: mapPath(mapId) }, body: { base_id: base, elevation } });
+  const updateMap = async (mapId: number, body: MapUpdate) => {
+    const { data, error } = await api.PATCH("/api/rooms/{room_id}/maps/{map_id}", { params: { path: mapPath(mapId) }, body });
     if (data) setMaps(data);
     else toast.error(typeof error?.detail === "string" ? error.detail : "Étage impossible");
+  };
+  const rotateMap = async (clockwise: boolean) => {
+    if (!map) return;
+    const { data } = await api.POST("/api/rooms/{room_id}/maps/{map_id}/rotate",
+      { params: { path: mapPath(map.id) }, body: { clockwise } });
+    if (!data) return void toast.error("Rotation impossible");
+    setMap(data);
+    setMaps((list) => list?.map((m) => (m.id === data.id ? { ...m, rotation: data.rotation } : m)));
+  };
+  const setHoles = async (holes: MapHole[]) => {
+    if (!map) return;
+    const { data } = await api.PUT("/api/rooms/{room_id}/maps/{map_id}/holes",
+      { params: { path: mapPath(map.id) }, body: { holes } });
+    if (data) setMap(data);
+    else toast.error("Trou impossible");
   };
   const setVolumes = async (volumes: MapVolume[]) => {
     if (!map) return;
@@ -447,7 +461,7 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
           <TabsContent value="carte" className="flex flex-col gap-3">
             {isGM && !!maps?.length && mapId !== null && (
               <MapPicker maps={maps} mapId={mapId} onPick={setMapId} onShow={(active) => showMap(mapId, active)}
-                onDelete={() => setDeletingMap(true)} onFloor={(base, elevation) => setFloor(mapId, base, elevation)} />
+                onDelete={() => setDeletingMap(true)} onUpdate={updateMap} onRotate={rotateMap} />
             )}
             {floors.length > 1 && mapId !== null && <FloorTabs floors={floors} mapId={mapId} onPick={setMapId} />}
             {map === undefined ? (
@@ -461,10 +475,10 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
                 {isGM && <MapUploadButton onUpload={addMap} />}
               </Card>
             ) : (
-              <MapView key={map.id} roomId={id} map={map} instances={instances} isGM={isGM} onMove={moveToken}
+              <MapView key={`${map.id}.${map.rotation}`} roomId={id} map={map} instances={instances} isGM={isGM} onMove={moveToken}
                 onDoor={setDoor} canMove={(i) => isGM || i.character.kind === "pj"}
                 pings={pings.filter((p) => p.mapId === map.id)} onPing={sendPing} userId={user.id} defs={rules?.monitors}
-                onVolumes={isGM ? setVolumes : undefined} floors={floors} />
+                onVolumes={isGM ? setVolumes : undefined} onHoles={isGM ? setHoles : undefined} floors={floors} />
             )}
           </TabsContent>
           <TabsContent value="plaquettes" className="flex flex-col gap-3">
