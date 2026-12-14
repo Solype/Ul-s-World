@@ -3,7 +3,8 @@ import {
   ScanEye, Shield, Skull, Trash2, Ungroup, X, type LucideIcon,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Instance, InstanceVisibility, MonitorDef, RoomGroup } from "@/api/client";
+import type { Instance, InstanceVisibility, MonitorDef, RoomGroup, Rules } from "@/api/client";
+import AbilityList from "@/components/AbilityList";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
@@ -44,6 +45,8 @@ type Props = {
   instance: Instance;
   /** Définitions des moniteurs (GET /api/rules), dans l'ordre d'affichage. */
   defs: Record<string, MonitorDef>;
+  /** Pour les intitulés des capacités. */
+  rules: Rules;
   canEdit: boolean;
   isGM: boolean;
   /** Statuts déjà utilisés dans la room (suggestions). */
@@ -55,6 +58,8 @@ type Props = {
   onDamage: (input: DamageInput) => Promise<boolean>;
   /** Ajouter `delta` à une ressource d'un dieu (valeur propre à la room). */
   onGodResource: (god: string, name: string, delta: number) => void;
+  /** MJ : activer ou désactiver un passif à condition libre. */
+  onAbility?: (abilityId: string, active: boolean) => void;
   onResync: () => void;
   /** Absent : fiche illisible pour ce compte (monstre du MJ hors de la room, vu par un joueur). */
   onSheet?: () => void;
@@ -300,7 +305,7 @@ function ArrangeMenu({ arrange }: { arrange: Arrange }) {
  * referme d'un clic en dehors ou sur ✕ : pas d'épingle à retirer sur téléphone.
  */
 export default function InstanceCard({
-  instance, defs, canEdit, isGM, statusSuggestions, statusActions, onDelta, onSet, onDamage, onGodResource, onResync, onSheet,
+  instance, defs, rules, canEdit, isGM, statusSuggestions, statusActions, onDelta, onSet, onDamage, onGodResource, onAbility, onResync, onSheet,
   onVisibility, onRemove, arrange,
 }: Props) {
   const c = instance.character;
@@ -484,6 +489,12 @@ export default function InstanceCard({
           </div>
           {canEdit && !unknown && rings.length > 0 && (
             <DamagePopover monitors={rings.map(([k]) => k)} defs={defs} naturalArmor={instance.natural_armor} onDamage={onDamage} />
+          )}
+          {(instance.abilities ?? []).length > 0 && (
+            <div className="flex max-h-56 flex-col gap-1 overflow-y-auto">
+              <span className="text-xs text-muted-foreground">Capacités</span>
+              <AbilityList rules={rules} abilities={instance.abilities ?? []} inPlay onSwitch={onAbility} />
+            </div>
           )}
           {/* Ressources propres aux dieux du personnage : la liste vient de la fiche, la valeur est celle de la room. */}
           {(instance.god_resources ?? []).length > 0 && (

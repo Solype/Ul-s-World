@@ -100,4 +100,10 @@ Décisions de conception qui ne figurent pas (ou pas clairement) dans les PDF de
 - **Montures** : un monstre n'en a jamais.
 - **Autres traits** (Mort vivant, Draconique, Arthropode, Créature marine, Reptile) : **descriptifs**, sans effet calculé pour l'instant.
 - **Armure naturelle** : propre aux monstres, rangée avec les attributs à l'affichage mais stockée à part (`monster.natural_armor`).
+- **Capacités** (règle maison, absente du document), rangées dans `monster.abilities` :
+  - un **passif** donne des bonus ou malus à des attributs, des compétences, l'armure naturelle ou le max d'un moniteur de condition (pas le mana). Sans condition, il compte toujours, fiche comprise ;
+  - **condition sur un moniteur** (« Physique à 50 % ou moins ») : évaluée toute seule en jeu, par rapport au max **sans** les passifs conditionnels, pour qu'un passif ne change pas son propre seuil ;
+  - **condition libre** (« la nuit ») : activée par le MJ, exemplaire par exemplaire ;
+  - un passif conditionnel qui change un max **ne change pas la valeur actuelle** du moniteur ;
+  - un **actif** affiche attribut + compétence, bonus en cours compris. Son coût est indiqué, pas prélevé.
 - Les fiches de monstres créées **avant** les caractéristiques (sans bloc `monster`) ne sont pas restreintes ; cocher une caractéristique applique les restrictions.

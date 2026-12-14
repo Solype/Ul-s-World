@@ -292,7 +292,7 @@ export default function CharacterEditor({ id, kind, onClose }: Props) {
           {shown("monstre") && (
             <Section id="monstre" title="Monstre" icon={Skull} issues={issueCount("monstre")}
               description="Caractéristiques : ce qu'elles n'ouvrent pas n'existe pas pour ce monstre.">
-              <MonsterSection rules={rules} monster={c.monster} onChange={(monster) => set({ monster })} />
+              <MonsterSection rules={rules} monster={c.monster} access={access} onChange={(monster) => set({ monster })} />
             </Section>
           )}
 

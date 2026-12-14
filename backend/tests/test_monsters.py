@@ -91,5 +91,5 @@ def test_monster_without_block_is_not_restricted(monster):
 def test_monster_block_is_saved(client, monster):
     monster["monster"] = {"traits": ["physique"], "natural_armor": 5}
     created = client.post("/api/characters", json=monster).json()
-    assert created["monster"] == {"traits": ["physique"], "natural_armor": 5}
+    assert created["monster"] == {"traits": ["physique"], "natural_armor": 5, "abilities": []}
     assert "physique" in client.get("/api/rules").json()["monster_traits"]

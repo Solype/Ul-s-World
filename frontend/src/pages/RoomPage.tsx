@@ -184,6 +184,12 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
     if (data) putInstance(data);
     else toast.error("Modification impossible");
   };
+  const switchAbility = async (instanceId: number, abilityId: string, active: boolean) => {
+    const { data } = await api.PUT("/api/rooms/{room_id}/instances/{instance_id}/abilities/{ability_id}",
+      { params: { path: { room_id: id, instance_id: instanceId, ability_id: abilityId } }, body: { active } });
+    if (data) putInstance(data);
+    else toast.error("Action impossible");
+  };
   const resync = async (instanceId: number) => {
     const { data } = await api.POST("/api/rooms/{room_id}/instances/{instance_id}/resync",
       { params: { path: { room_id: id, instance_id: instanceId } } });
@@ -506,12 +512,13 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
             <RoomBoard instances={instances} groups={groups} isGM={isGM} onLayout={applyLayout}
               onGroupVisibility={groupVisibility}
               card={(i) => ({
-                defs: rules.monitors, canEdit: isGM || i.character.kind === "pj",
+                defs: rules.monitors, rules, canEdit: isGM || i.character.kind === "pj",
                 isGM, statusSuggestions, statusActions: statusActions(i.id),
                 onDelta: (m, d) => changeMonitors(i.id, { delta: { [m]: d } }),
                 onSet: (m, v) => changeMonitors(i.id, { set: { [m]: v } }),
                 onDamage: (input) => applyDamage(i.id, input),
                 onGodResource: (god, name, delta) => changeGodResource(i.id, { god, name, delta }),
+                onAbility: isGM ? (abilityId, active) => switchAbility(i.id, abilityId, active) : undefined,
                 onResync: () => resync(i.id), onSheet: canReadSheet(i) ? () => setSheetId(i.character.id) : undefined,
                 onVisibility: isGM && i.character.kind !== "pj" ? (v) => setVisibility(i.id, v) : undefined,
                 onRemove: !isGM ? undefined

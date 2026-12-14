@@ -3,11 +3,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { api, type Attribute, type Character, type ValidationReport } from "@/api/client";
 import { useUser } from "@/auth/AuthContext";
+import AbilityList from "@/components/AbilityList";
 import { unlockedPowers } from "@/components/GodPowers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRules } from "@/hooks/useRules";
+import { signed } from "@/lib/abilities";
 import { ATTRIBUTE_LABELS } from "@/lib/labels";
 import { exportCharacter } from "@/lib/characterFile";
 import { printPage } from "@/lib/print";
@@ -110,6 +112,10 @@ export default function CharacterSheet({ id, onClose, embedded = false }: {
   const groupShown = (g: string, skills: string[]) =>
     !access || access.skill_groups.includes(g) || (c.skill_groups?.[g]?.pcp ?? 0) > 0 || skills.some(hasSkill);
   const showBlock = (filled: boolean) => !isMonster || filled;
+  // Passifs sans condition : montrés à part de la valeur saisie, « 6 (+2) ».
+  const bonuses = report?.monster_bonuses;
+  const bonusNote = (value?: number) => (value ? <span className="font-normal text-muted-foreground"> ({signed(value)})</span> : null);
+  const abilities = report?.monster_abilities ?? [];
   const monsterTraits = (c.monster?.traits ?? []).map((t) => rules.monster_traits[t]?.label ?? t);
   const moneyLeft = rulesMode && report?.money_available != null ? report.money_available - (creation.money_spent ?? 0) : null;
 
@@ -123,7 +129,7 @@ export default function CharacterSheet({ id, onClose, embedded = false }: {
           <td className="w-8 text-center font-semibold tabular-nums">{pool ? "" : pcp + pcr || ""}</td>
         </>
       ) : (
-        <td className="w-10 text-center tabular-nums">{pcp || ""}</td>
+        <td className="w-14 text-center tabular-nums">{pcp || ""}{!pool && bonusNote(bonuses?.skills?.[key])}</td>
       )}
     </tr>
   );
@@ -179,16 +185,18 @@ export default function CharacterSheet({ id, onClose, embedded = false }: {
           <Block title="Attributs">
             <dl className="grid grid-cols-2 gap-x-4 gap-y-0.5">
               {rules.attributes.filter((a) => !access || access.attributes.includes(a) || (c.attributes?.[a] ?? 0) > 0).map((a) => (
-                <div key={a} className="flex justify-between"><dt>{ATTRIBUTE_LABELS[a]}</dt><dd className="font-semibold tabular-nums">{c.attributes?.[a] ?? 0}</dd></div>
+                <div key={a} className="flex justify-between"><dt>{ATTRIBUTE_LABELS[a]}</dt><dd className="font-semibold tabular-nums">{c.attributes?.[a] ?? 0}{bonusNote(bonuses?.attributes?.[a])}</dd></div>
               ))}
               {(!access || access.magic || (c.magic ?? 0) > 0) && (
-                <div className="flex justify-between"><dt>Magie</dt><dd className="font-semibold tabular-nums">{c.magic ?? 0}</dd></div>
+                <div className="flex justify-between"><dt>Magie</dt><dd className="font-semibold tabular-nums">{c.magic ?? 0}{bonusNote(bonuses?.attributes?.magie)}</dd></div>
               )}
               {isMonster && (
-                <div className="flex justify-between"><dt>Armure naturelle</dt><dd className="font-semibold tabular-nums">{c.monster?.natural_armor ?? 0}</dd></div>
+                <div className="flex justify-between"><dt>Armure naturelle</dt><dd className="font-semibold tabular-nums">{c.monster?.natural_armor ?? 0}{bonusNote(bonuses?.armor)}</dd></div>
               )}
             </dl>
           </Block>
+
+          {abilities.length > 0 && <Block title="Capacités"><AbilityList rules={rules} abilities={abilities} /></Block>}
 
           {showBlock((c.roles?.primary ?? []).length + (c.roles?.secondary ?? []).length > 0) && <Block title="Rôles">
             <p><span className="text-muted-foreground">Principaux :</span> {list((c.roles?.primary ?? []).map(roleLabel))}</p>

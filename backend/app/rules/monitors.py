@@ -5,12 +5,14 @@ La fiche sert de modèle ; l'instance d'un personnage dans une room porte ses mo
 - Physique, mental, pathologique, endurance : max = compétence du groupe Résistances (PCP + PCR)
   + attribut Résistance, puis les traits (Immunodéficience, Revenant).
 - Mana : le mana max de la fiche, seulement si le personnage en a.
+- Monstre : les bonus de ses passifs (rules/abilities.py) sur la Résistance, la compétence ou le moniteur.
 
 À la création de l'instance, chaque moniteur est à son max.
 """
 
 from pydantic import BaseModel
 
+from app.rules.abilities import active_passives, passive_bonuses
 from app.rules.data import Attribute
 from app.rules.traits import TraitEffects, trait_effects
 from app.rules.monsters import monster_access
@@ -40,11 +42,15 @@ def _revenant_loss(maximum: int) -> int:
     return max(REVENANT_MIN_LOSS, maximum // 4)
 
 
-def monitor_maxima(character: CharacterBase, fx: TraitEffects | None = None) -> dict[str, int]:
-    """Max de chaque moniteur d'après la fiche. Le mana n'y est que si le personnage en a."""
+def monitor_maxima(character: CharacterBase, fx: TraitEffects | None = None,
+                   passives: set[str] | None = None) -> dict[str, int]:
+    """Max de chaque moniteur d'après la fiche. Le mana n'y est que si le personnage en a.
+
+    `passives` : passifs de monstre en cours ; par défaut, ceux sans condition."""
     if fx is None:
         fx, _ = trait_effects(character.traits, character.species, character.resources.get("piete", 0))
-    resistance = character.attributes.get(Attribute.RESISTANCE, 0)
+    bonus = passive_bonuses(character, active_passives(character) if passives is None else passives)
+    resistance = max(0, character.attributes.get(Attribute.RESISTANCE, 0) + bonus.attributes.get(Attribute.RESISTANCE, 0))
     # Monstre : seulement les moniteurs dont ses caractéristiques ouvrent la résistance (et le mana s'il est
     # doué magiquement). Un monstre sans caractéristiques enregistrées les a tous, comme avant.
     access = (monster_access(character.monster.traits)
@@ -53,8 +59,10 @@ def monitor_maxima(character: CharacterBase, fx: TraitEffects | None = None) -> 
     for key in CONDITION_MONITORS:
         if access and MONITORS[key].skill not in access.skills:
             continue
-        score = character.skills.get(MONITORS[key].skill)  # type: ignore[arg-type]
-        value = resistance + (score.total if score else 0) + fx.monitor_bonus.get(key, 0)
+        skill = MONITORS[key].skill
+        score = character.skills.get(skill)  # type: ignore[arg-type]
+        skill_total = max(0, (score.total if score else 0) + bonus.skills.get(skill, 0))  # type: ignore[arg-type]
+        value = resistance + skill_total + bonus.monitors.get(key, 0) + fx.monitor_bonus.get(key, 0)
         if fx.monitor_quarter_loss:
             value -= _revenant_loss(value)
         maxima[key] = max(0, value)
