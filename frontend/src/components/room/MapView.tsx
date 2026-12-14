@@ -1,7 +1,7 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Boxes, ChevronsDown, ChevronsUp, CircleHelp, Eye, EyeOff, Grid3x3,
   Image as ImageIcon, Layers, LocateFixed, Map as MapIcon, Maximize, Maximize2, Minimize, RotateCcw, RotateCw, Ruler, Settings2,
-  SquareDashed, Trash2, Upload, X, ZoomIn, ZoomOut,
+  SquareArrowDown, SquareDashed, Trash2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import {
   lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
@@ -17,7 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { cn } from "@/lib/utils";
 import { clipToRect, insidePolygon, visibilityPolygon, type Point, type Segment } from "@/lib/vision";
 import { RING_COLORS } from "./InstanceCard";
-import type { Measure3D, Token3D } from "./MapScene3D"; // type seul : Three.js reste dans le morceau chargé à la demande
+import type { Camera3D, Measure3D, Token3D } from "./MapScene3D"; // type seul : Three.js reste dans le morceau chargé à la demande
 import { COLORS as STATUS_COLORS } from "./StatusTags";
 
 /** Signal éphémère sur la carte (`room.ping`) : qui l'a lancé dit sa couleur. */
@@ -125,6 +125,9 @@ const VIEW_KEY = "newmannheim.map-view";
 const GRID_KEY = "newmannheim.map-grid";
 const IMAGE_KEY = "newmannheim.map-image";
 const EXPLODED_KEY = "newmannheim.map-exploded";
+const SPREAD_KEY = "newmannheim.map-spread";
+/** Vue éclatée : écart entre étages, en multiple de leur vraie hauteur. */
+const SPREAD = { min: 1, max: 8, initial: 2.2 };
 const exploredKey = (roomId: number, mapId: number) => `newmannheim.explored.${roomId}.${mapId}`;
 const load = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const save = (key: string, value: string) => {
@@ -179,19 +182,28 @@ export default function MapView({
   const toggleGrid = () => setGrid((g) => { save(GRID_KEY, g ? "0" : "1"); return !g; });
   const [full, setFull] = useState(false); // plein écran (dans la page : l'app Android n'a pas l'API Fullscreen)
   // Vue 3D : image ou plan, étages éclatés ; retenus par le navigateur (on change d'étage = nouvelle vue).
-  const [recenter, setRecenter] = useState(0);
+  const camera = useRef<Camera3D | null>(null);
   const [showImage, setShowImage] = useState(() => load(IMAGE_KEY) !== "0");
   const toggleImage = () => setShowImage((s) => { save(IMAGE_KEY, s ? "0" : "1"); return !s; });
   const [exploded, setExploded] = useState(() => load(EXPLODED_KEY) === "1");
   const toggleExploded = () => setExploded((s) => { save(EXPLODED_KEY, s ? "0" : "1"); return !s; });
+  const [spread, setSpread] = useState(() => {
+    const v = Number(load(SPREAD_KEY));
+    return v >= SPREAD.min && v <= SPREAD.max ? v : SPREAD.initial;
+  });
+  const changeSpread = (v: number) => { save(SPREAD_KEY, String(v)); setSpread(v); };
   const [measure3d, setMeasure3d] = useState<Measure3D | null>(null);
-  // Clavier, en 3D : R recentre (pas pendant une saisie).
+  // Clavier, en 3D : R recentre, T regarde de dessus, + et - zooment (pas pendant une saisie).
   useEffect(() => {
     if (view !== "3d") return;
     const key = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
       if (e.ctrlKey || e.metaKey || e.altKey || el.closest("input, textarea, select, [contenteditable=true]")) return;
-      if (e.key.toLowerCase() === "r") setRecenter((n) => n + 1);
+      const key = e.key.toLowerCase();
+      if (key === "r") camera.current?.recenter();
+      else if (key === "t") camera.current?.top();
+      else if (key === "+") camera.current?.zoom(1.25);
+      else if (key === "-") camera.current?.zoom(1 / 1.25);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -217,49 +229,58 @@ export default function MapView({
   // Toute la largeur à l'ouverture et au retour de la 3D (le parent recrée la vue à chaque autre carte : `key`).
   // Au doigt sur un petit écran, toute la largeur rendrait les pions minuscules : on zoome sur son perso.
   const center = useRef<Point | null>(null);
+  const [framed, setFramed] = useState(0); // recadrer même si le zoom ne change pas
+  /** Zoom `next`, ce point de la carte au milieu de la vue. */
+  const frame = (next: number, at: Point) => {
+    center.current = at;
+    setCell(clampCell(next));
+    setFramed((n) => n + 1);
+  };
   useLayoutEffect(() => {
     if (!box.current) return;
     const width = box.current.clientWidth / map.width;
     if (touch && width < TOUCH_CELL) {
-      setCell(TOUCH_CELL);
       const t = focusTokens()[0];
-      center.current = t ? [t.x, t.y] : [map.width / 2, map.height / 2];
-    } else setCell(clampCell(width));
+      frame(TOUCH_CELL, t ? [t.x, t.y] : [map.width / 2, map.height / 2]);
+    } else frame(width, [map.width / 2, 0]);
   }, [map.width, view]); // seulement à l'ouverture : pas à chaque pion qui bouge
 
   // Zoom autour d'un point : le point de la carte sous `from` se retrouve sous `to` (pixels écran).
   const anchor = useRef<{ mx: number; my: number; ox: number; oy: number } | null>(null);
   const zoomAt = useCallback((factor: number, from: { x: number; y: number }, to = from) => {
-    const b = box.current, c = cellRef.current;
-    if (!b || !c) return;
-    const r = b.getBoundingClientRect();
+    const r = svg.current?.getBoundingClientRect(), c = cellRef.current;
+    if (!r || !c) return;
     const next = clampCell(c * factor);
-    anchor.current = { mx: (b.scrollLeft + from.x - r.left) / c, my: (b.scrollTop + from.y - r.top) / c,
-      ox: to.x - r.left, oy: to.y - r.top };
+    // Plusieurs crans avant le prochain rendu : le point de la carte est celui du premier, à l'échelle affichée.
+    const shown = r.width / map.width;
+    anchor.current = { mx: (from.x - r.left) / shown, my: (from.y - r.top) / shown, ox: to.x, oy: to.y };
     cellRef.current = next;
     setCell(next);
-  }, []);
+  }, [map.width]);
+  /** Faire défiler pour que ce point de la carte arrive là (pixels écran). La carte a une marge : on mesure où elle est. */
+  const scrollMap = (mx: number, my: number, x: number, y: number, behavior: ScrollBehavior = "instant") => {
+    const r = svg.current!.getBoundingClientRect();
+    box.current!.scrollBy({ left: r.left + mx * cell - x, top: r.top + my * cell - y, behavior });
+  };
+  const middle = () => {
+    const r = box.current!.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  };
   useLayoutEffect(() => {
-    const b = box.current, a = anchor.current, c = center.current;
-    if (b && c && cell) { // pas au tout premier rendu : la carte n'a pas encore sa taille
-      center.current = null;
-      b.scrollLeft = c[0] * cell - b.clientWidth / 2;
-      b.scrollTop = c[1] * cell - b.clientHeight / 2;
-    }
-    if (!b || !a) return;
-    anchor.current = null;
-    b.scrollLeft = a.mx * cell - a.ox;
-    b.scrollTop = a.my * cell - a.oy;
-  }, [cell]);
+    const a = anchor.current, c = center.current;
+    if (!box.current || !cell) return; // pas au tout premier rendu : la carte n'a pas encore sa taille
+    center.current = anchor.current = null;
+    if (c) { const m = middle(); scrollMap(c[0], c[1], m.x, m.y); }
+    else if (a) scrollMap(a.mx, a.my, a.ox, a.oy);
+  }, [cell, framed]);
   const zoomCenter = (factor: number) => {
-    const r = box.current?.getBoundingClientRect();
-    if (r) zoomAt(factor, { x: r.left + r.width / 2, y: r.top + r.height / 2 });
+    if (view === "3d") camera.current?.zoom(factor);
+    else if (box.current) zoomAt(factor, middle());
   };
   const fit = () => {
     const b = box.current;
     if (!b) return;
-    setCell(clampCell(Math.min(b.clientWidth / map.width, b.clientHeight / map.height)));
-    b.scrollTo(0, 0);
+    frame(Math.min(b.clientWidth / map.width, b.clientHeight / map.height), [map.width / 2, map.height / 2]);
   };
 
   // Molette (et pincer d'un pavé tactile, qui arrive en molette + Ctrl) : zoom sous le pointeur. Écouteur natif
@@ -299,10 +320,11 @@ export default function MapView({
   };
   const locateTurn = useRef(0);
   const locate = () => {
-    const list = focusTokens(), b = box.current;
-    if (!list.length || !b) return;
+    const list = focusTokens();
+    if (!list.length) return;
     const t = list[locateTurn.current++ % list.length];
-    b.scrollTo({ left: t.x * cell - b.clientWidth / 2, top: t.y * cell - b.clientHeight / 2, behavior: "smooth" });
+    if (view === "3d") camera.current?.focus(t.x, t.y);
+    else if (box.current) { const m = middle(); scrollMap(t.x, t.y, m.x, m.y, "smooth"); }
     setInfo(t.instance_id);
   };
   useEffect(() => {
@@ -610,10 +632,11 @@ export default function MapView({
     : drawing && view === "2d" ? `Glisse pour dessiner ${drawing === "hole" ? "un trou" : "un volume"} · touche-le pour l'effacer`
     : null;
   // Étages du bâtiment, du plus haut au plus bas, comme les boutons d'un ascenseur.
-  const floorList = floors && floors.length > 1 ? [...floors].reverse() : [];
+  const floorList = floors && floors.length > 1 ? [...floors].sort((a, b) => floorLevel(b) - floorLevel(a)) : [];
   const help = view === "3d"
     ? [touch ? "Un doigt : tourner · deux doigts : déplacer · pincer : zoomer" : "Clic gauche : tourner · clic droit : déplacer · molette : zoomer",
-      "R : revoir toute la carte"]
+      ...(touch ? [] : ["R : revoir toute la carte · T : vue de dessus · + et - : zoomer"]),
+      ...(floorList.length ? ["Éclaté : écarter les étages avec le curseur, toucher un étage pour l'ouvrir"] : [])]
     : [touch ? "Glisser : défiler · pincer : zoomer" : "Glisser le fond : défiler · molette : zoomer"];
   help.push("Glisser un pion pour le déplacer, le toucher pour ses infos");
   if (onPing) help.push(touch ? "Appui long : montrer un endroit aux autres" : "Double-clic : montrer un endroit aux autres");
@@ -623,7 +646,7 @@ export default function MapView({
       full && "fixed inset-0 z-50 bg-background p-2 pt-[max(env(safe-area-inset-top),0.5rem)] pb-[max(env(safe-area-inset-bottom),0.5rem)]")}>
       {/* La carte et, posées dessus, ses commandes : la vue en haut à gauche, l'affichage en haut à droite, le zoom à
           droite, les étages à gauche, les outils en bas. */}
-      <div className={cn("relative overflow-hidden rounded-xl border bg-neutral-950", full ? "min-h-0 flex-1" : "h-[75svh]")}>
+      <div className={cn("relative overflow-hidden rounded-xl border bg-neutral-950", full ? "min-h-0 flex-1" : "h-[75svh] lg:h-[calc(100svh-14rem)] lg:min-h-96")}>
       {view === "3d" ? (
         <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center text-sm text-neutral-400">
           Chargement de la 3D…</div>}>
@@ -632,13 +655,15 @@ export default function MapView({
             doors={map.doors} lights={map.lights} volumes={volumes3d} layers={layers3d} tokens={tokens3d} fog={fog3d}
             placing={placing !== null}
             onDoor={isGM ? onDoor : undefined} onGround={ground3d} onDrop={drop3d}
-            recenter={recenter} showImage={showImage} exploded={exploded} measuring={measuring} onMeasure={setMeasure3d}
+            cameraRef={camera} showImage={showImage} exploded={exploded} spread={spread} measuring={measuring} onMeasure={setMeasure3d}
             pings={pings} onPing={onPing ? (x, y) => ping({ x, y }) : undefined} onToken={setInfo} onPickFloor={onPickFloor} />
         </Suspense>
       ) : (
       <div ref={box} className="absolute inset-0 overflow-auto overscroll-contain">
+        {/* Une marge autour de la carte : ses bords se dégagent des panneaux posés dessus. */}
+        <div className="flex min-h-full w-max min-w-full items-center justify-center p-16">
         <svg ref={svg} width={W * cell} height={H * cell} viewBox={`0 0 ${W} ${H}`}
-          className={cn("block touch-none select-none [-webkit-touch-callout:none]",
+          className={cn("block shrink-0 touch-none select-none [-webkit-touch-callout:none]",
             placing !== null || measuring || drawing ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing")}
           onClick={click} onDoubleClick={(e) => { if (placing === null && !measuring && !drawing) ping(toMap(e)); }}
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerCancel}
@@ -808,6 +833,7 @@ export default function MapView({
             </g>
           )}
         </svg>
+        </div>
       </div>
       )}
 
@@ -831,14 +857,18 @@ export default function MapView({
         </Tool>
       </div>
       {/* Zoom et cadrage. */}
-      <div className={cn(PANEL, "absolute right-2 top-1/2 -translate-y-1/2 flex-col")}>
-        {view === "2d" ? <>
+      <div className={cn(PANEL, "absolute right-2 top-1/2 max-h-[calc(100%-7.5rem)] -translate-y-1/2 flex-col overflow-y-auto")}>
           <Tool label="Mon perso" title="Centrer sur mon perso (encore : le suivant)"
             disabled={!placed.some((t) => byId.get(t.instance_id)!.character.kind === "pj")} onClick={locate}><LocateFixed /></Tool>
           <Tool label="Zoom avant" title="Zoom avant (ou molette, ou pincer)" onClick={() => zoomCenter(1.25)}><ZoomIn /></Tool>
           <Tool label="Zoom arrière" title="Zoom arrière (ou molette, ou pincer)" onClick={() => zoomCenter(1 / 1.25)}><ZoomOut /></Tool>
-          <Tool label="Voir toute la carte" onClick={fit}><Maximize2 /></Tool>
-        </> : <Tool label="Recentrer" title="Revoir toute la carte (R)" onClick={() => setRecenter((n) => n + 1)}><Maximize2 /></Tool>}
+        {view === "2d" ? <Tool label="Voir toute la carte" onClick={fit}><Maximize2 /></Tool> : <>
+          <Tool label="Tourner la vue à gauche" onClick={() => camera.current?.turn(-45)}><RotateCcw /></Tool>
+          <Tool label="Tourner la vue à droite" onClick={() => camera.current?.turn(45)}><RotateCw /></Tool>
+          <Tool label="Vue de dessus" title="Vue de dessus, ou retour à la vue de biais (T)"
+            onClick={() => camera.current?.top()}><SquareArrowDown /></Tool>
+          <Tool label="Recentrer" title="Revoir toute la carte (R)" onClick={() => camera.current?.recenter()}><Maximize2 /></Tool>
+        </>}
       </div>
       {/* Étages du bâtiment : on passe de l'un à l'autre ; en 3D, tout le bâtiment écarté. */}
       {floorList.length > 0 && (
@@ -854,6 +884,14 @@ export default function MapView({
             <Tool label="Éclaté" text on={exploded} onClick={toggleExploded}
               title={exploded ? "Voir l'étage seul (et celui du dessous en transparence)"
                 : "Voir tout le bâtiment, étages écartés : toucher un étage pour l'ouvrir"}><Layers /></Tool>
+            {exploded && (
+              <label className="flex flex-col gap-1 px-2 pb-1 text-xs text-neutral-300" title="Écarter ou resserrer les étages">
+                Espace
+                <input type="range" min={SPREAD.min} max={SPREAD.max} step={0.1} value={spread}
+                  aria-label="Espace entre les étages" className="h-4 w-24 cursor-pointer accent-white pointer-coarse:h-8"
+                  onChange={(e) => changeSpread(Number(e.target.value))} />
+              </label>
+            )}
           </>}
         </div>
       )}
