@@ -1,5 +1,6 @@
 import {
-  ArrowLeft, Check, Copy, Crown, FileText, FolderPlus, LogOut, Pencil, Plus, RefreshCw, Send, Skull, Trash2, UserPlus, Users, UserX, X,
+  ArrowLeft, Check, Copy, Crown, FileText, FolderPlus, LogOut, PanelRightClose, PanelRightOpen, Pencil, Plus, RefreshCw,
+  Send, Skull, Trash2, UserPlus, Users, UserX, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
@@ -75,6 +76,8 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
   const [floorsVersion, setFloorsVersion] = useState(0);
   const pingKey = useRef(0);
   const [view, setView] = useState<"plaquettes" | "carte">("plaquettes");
+  const [hideChat, setHideChat] = useState(false); // carte : membres et chat masqués (grand écran)
+  const wideMap = view === "carte" && hideChat;
   const [confirm, setConfirm] = useState<"leave" | "delete" | null>(null);
   // PJ que le MJ s'apprête à retirer de la room depuis sa carte.
   const [removingPc, setRemovingPc] = useState<Instance["character"] | null>(null);
@@ -453,13 +456,20 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
         </div>
       </div>
 
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+      {/* La carte prend toute la largeur de la page (`main` est le conteneur), et celle du chat s'il est masqué. */}
+      <div className={cn("grid grid-cols-[minmax(0,1fr)] gap-6", !wideMap && "lg:grid-cols-[minmax(0,1fr)_360px]",
+        view === "carte" && "mx-[calc(50%-50cqw+1rem)]")}>
         <Tabs value={view} onValueChange={(v) => setView(v as typeof view)} className="gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <TabsList>
               <TabsTrigger value="plaquettes">En jeu</TabsTrigger>
               <TabsTrigger value="carte">Carte</TabsTrigger>
             </TabsList>
+            {/* Sur la ligne des onglets : la carte tient dans l'écran avec ses outils. */}
+            {view === "carte" && isGM && !!maps?.length && mapId !== null && (
+              <MapPicker maps={maps} mapId={mapId} onPick={setMapId} onShow={(active) => showMap(mapId, active)}
+                onDelete={() => setDeletingMap(true)} onUpdate={updateMap} onRotate={rotateMap} />
+            )}
             <span className="flex-1" />
             {view === "plaquettes" && isGM && instances.length > 0 && (
               <Button variant="ghost" size="sm" title="Les cartes s'y rangent en les glissant par leur poignée"
@@ -468,12 +478,15 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
               </Button>
             )}
             {view === "carte" && isGM && !!maps?.length && <MapUploadButton onUpload={addMap} />}
+            {view === "carte" && (
+              <Button variant="ghost" size="sm" className="max-lg:hidden" aria-pressed={wideMap} onClick={() => setHideChat((h) => !h)}
+                title={wideMap ? "Afficher les membres et le chat à côté de la carte" : "Laisser toute la largeur à la carte"}>
+                {wideMap ? <PanelRightOpen data-icon="inline-start" /> : <PanelRightClose data-icon="inline-start" />}
+                {wideMap ? "Afficher le chat" : "Masquer le chat"}
+              </Button>
+            )}
           </div>
           <TabsContent value="carte" className="flex flex-col gap-3">
-            {isGM && !!maps?.length && mapId !== null && (
-              <MapPicker maps={maps} mapId={mapId} onPick={setMapId} onShow={(active) => showMap(mapId, active)}
-                onDelete={() => setDeletingMap(true)} onUpdate={updateMap} onRotate={rotateMap} />
-            )}
             {map === undefined ? (
               <Skeleton className="h-96" />
             ) : map === null ? (
@@ -522,7 +535,7 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
         </Tabs>
 
         {/* Membres au-dessus du chat, collés en haut de l'écran sur grand écran. */}
-        <aside className="flex flex-col gap-4 lg:sticky lg:top-20 lg:h-[calc(100svh-7rem)]">
+        <aside className={cn("flex flex-col gap-4 lg:sticky lg:top-20 lg:h-[calc(100svh-7rem)]", wideMap && "lg:hidden")}>
           <MembersCard room={room} online={online} isGM={isGM} currentUser={user} onRemove={removeMember} />
           <ChatCard roomId={id} messages={messages} hasOlder={hasOlder} currentUser={user}
             onOlder={loadOlder} onSent={addMessage} />

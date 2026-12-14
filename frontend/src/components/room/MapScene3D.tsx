@@ -54,12 +54,14 @@ type Props = {
   onGround: (x: number, y: number) => void;
   /** Fin d'un glisser de pion, à l'endroit lâché (pas encore calé sur la case). */
   onDrop: (id: number, x: number, y: number) => void;
-  /** Change : la caméra revient à sa vue de départ. */
-  recenter: number;
+  /** Reçoit les commandes de la caméra (boutons et clavier de la vue). */
+  cameraRef?: RefObject<Camera3D | null>;
   /** L'image de la carte au sol ; sinon un plan (sol clair quadrillé, murs sombres). */
   showImage: boolean;
   /** Tous les étages, écartés (toucher un étage l'ouvre) ; sinon seulement l'étage du dessous, en fantôme. */
   exploded: boolean;
+  /** Vue éclatée : l'écart entre étages, en multiple de leur vraie hauteur. */
+  spread: number;
   /** Règle : glisser d'un point à un autre (sol, volume, autre étage), hauteur comprise. */
   measuring: boolean;
   onMeasure?: (m: Measure3D | null) => void;
@@ -72,11 +74,23 @@ type Props = {
 };
 /** Mesure 3D : écarts en cases, calés sur les centres des cases à plat ; `dy` : écart de hauteur. */
 export type Measure3D = { dx: number; dz: number; dy: number };
+/** Commandes de la caméra. */
+export type Camera3D = {
+  /** Revoir toute la carte, sous l'angle de départ. */
+  recenter: () => void;
+  zoom: (factor: number) => void;
+  /** Tourner autour du point regardé, en degrés. */
+  turn: (degrees: number) => void;
+  /** Vue de dessus, haut de la carte en haut ; déjà de dessus : retour à la vue de biais. */
+  top: () => void;
+  /** Centrer sur un point de l'étage regardé, d'assez près pour y jouer. */
+  focus: (x: number, y: number) => void;
+};
 export type Ping3D = { key: number; x: number; y: number; fromGM: boolean };
 
 // Mesures en cases (1 case = 1 unité 3D). x de la carte -> X, y de la carte -> Z.
 const WALL_H = 1; // un peu plus haut qu'un pion : on voit encore dans les pièces de biais
-const EXPLODE = 2.2; // vue éclatée : écart entre étages multiplié d'autant
+const FOCUS_CELLS = 14; // cases visibles en hauteur, au plus, quand on centre sur un pion
 const LONG_PRESS_MS = 550; // appui long au doigt : ping
 // Plan : papier, sol, quadrillage, murs. Image : fond sombre.
 const PAPER = "#d6d3d1", FLOOR = "#fafaf9", GRID = "#e7e5e4", DARK = "#101114";
@@ -111,24 +125,29 @@ export default function MapScene3D(props: Props) {
     try {
       const s = createScene(box.current!, props.imageUrl, props.width, props.height, props.rotation, latest);
       scene.current = s;
-      return () => { s.dispose(); scene.current = null; };
+      if (cameraRef) cameraRef.current = s.camera;
+      return () => {
+        s.dispose();
+        scene.current = null;
+        if (cameraRef?.current === s.camera) cameraRef.current = null;
+      };
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [props.imageUrl, props.width, props.height, props.rotation]); // le reste passe par `latest`
 
   const { walls, doors, lights, volumes, layers, tokens, fog, placing, holes, showImage, exploded, measuring, pings } = props;
-  const { recenter } = props;
+  const { spread, cameraRef } = props;
   useEffect(() => { scene.current?.setHoles(holes); }, [holes]);
   useEffect(() => { scene.current?.setLook(showImage); }, [showImage]);
   useEffect(() => { scene.current?.setWalls(walls, doors, fog); }, [walls, doors, fog, showImage]);
   useEffect(() => { scene.current?.setVolumes(volumes, fog); }, [volumes, fog, showImage]);
   useEffect(() => { scene.current?.setLayers(layers, exploded); }, [layers, exploded, showImage]);
+  useEffect(() => { scene.current?.setSpread(); }, [spread]);
   useEffect(() => { scene.current?.setLights(lights, fog); }, [lights, fog, showImage]);
   useEffect(() => { scene.current?.setTokens(tokens); }, [tokens]);
   useEffect(() => { scene.current?.setFog(fog); }, [fog]);
   useEffect(() => { scene.current?.setPings(pings); }, [pings]);
-  useEffect(() => { if (recenter) scene.current?.recenter(); }, [recenter]);
   useEffect(() => { if (!measuring) scene.current?.clearRuler(); }, [measuring]);
   useEffect(() => { if (box.current) box.current.style.cursor = placing || measuring ? "crosshair" : ""; }, [placing, measuring]);
 
@@ -144,13 +163,15 @@ type Scene = {
   setWalls: (walls: Segment[], doors: Door3D[], fog: Props["fog"]) => void;
   setVolumes: (volumes: Volume3D[], fog: Props["fog"]) => void;
   setLayers: (layers: Layer3D[], exploded: boolean) => void;
+  /** L'écart (`spread`) a changé : déplacer les étages sans les redessiner. */
+  setSpread: () => void;
   setHoles: (holes: Hole3D[]) => void;
   setLook: (showImage: boolean) => void;
   setLights: (lights: Light3D[], fog: Props["fog"]) => void;
   setTokens: (tokens: Token3D[]) => void;
   setFog: (fog: Props["fog"]) => void;
   setPings: (pings: Ping3D[]) => void;
-  recenter: () => void;
+  camera: Camera3D;
   clearRuler: () => void;
   dispose: () => void;
 };
@@ -188,16 +209,18 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
 
   // Caméra isométrique : orthographique, ~50° au-dessus du sol, un peu de biais. On la tourne (un doigt, clic gauche),
   // la déplace (deux doigts, clic droit) et zoome (pincer, molette).
-  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000);
-  const dist = Math.max(W, H) * 2;
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 3000);
+  // La distance ne change pas l'échelle (orthographique) : assez loin pour que les étages très écartés restent devant.
+  const dist = Math.max(W, H) * 2 + 500;
   const iso = new THREE.Vector3(0.35, 1.25, 0.9).normalize().multiplyScalar(dist);
   camera.position.copy(center).add(iso);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.copy(center);
   controls.enableDamping = true;
   controls.maxPolarAngle = THREE.MathUtils.degToRad(80); // jamais sous le sol
-  controls.minZoom = 0.3;
+  controls.minZoom = 0.1;
   controls.maxZoom = 12;
+  controls.zoomToCursor = true; // la molette (le pincement) rapproche ce qu'on montre, pas le centre
   controls.screenSpacePanning = false; // le déplacement reste parallèle au sol
   controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
   controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
@@ -212,6 +235,31 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     controls.update();
     render();
   }
+  /** Placer la caméra, sans changer le point regardé. */
+  const lookFrom = (offset: THREE.Vector3) => {
+    camera.position.copy(controls.target).add(offset);
+    controls.update();
+    render();
+  };
+  const setZoom = (zoom: number) => {
+    camera.zoom = THREE.MathUtils.clamp(zoom, controls.minZoom, controls.maxZoom);
+    camera.updateProjectionMatrix();
+    render();
+  };
+  const cameraApi: Camera3D = {
+    recenter,
+    zoom: (factor) => setZoom(camera.zoom * factor),
+    turn: (degrees) => lookFrom(camera.position.clone().sub(controls.target)
+      .applyAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(degrees))),
+    // Pas tout à fait à la verticale : l'angle autour de l'axe y serait indéfini.
+    top: () => lookFrom(controls.getPolarAngle() < 0.05 ? iso : new THREE.Vector3(0, dist, dist * 0.001)),
+    focus: (x, y) => {
+      const offset = camera.position.clone().sub(controls.target);
+      controls.target.set(x, 0, y);
+      setZoom(Math.max(camera.zoom, (camera.top - camera.bottom) / FOCUS_CELLS));
+      lookFrom(offset);
+    },
+  };
 
   const sky = new THREE.HemisphereLight("#ffffff", "#404040", 2.2);
   scene.add(sky);
@@ -355,6 +403,26 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
    * étage pour l'ouvrir. Sous le brouillard, chacun le sien : ce que les PJ y voient, de cet étage ou d'en haut par
    * les trous. `userData.realY` : sa vraie hauteur, pour la règle. */
   let lastFraming = "false:0"; // au départ : l'étage seul, cadré par `resize`
+  const shownY = (y: number) => (props.current.exploded ? y * props.current.spread : y);
+  /** Cadrage qui montre les étages affichés : tout le bâtiment en vue éclatée, sinon la carte seule. */
+  function updateFraming(levels: number[]) {
+    const ys = [0, WALL_H, ...levels.map(shownY)];
+    const span = Math.max(...ys) - Math.min(...ys), exploded = props.current.exploded;
+    framing.y = exploded ? (Math.max(...ys) + Math.min(...ys)) / 2 : 0;
+    framing.zoom = exploded ? Math.min(1, Math.hypot(W, H) / (Math.hypot(W, H) + span * 1.5)) : 1;
+  }
+  function setSpread() {
+    if (!props.current.exploded) return;
+    const before = { ...framing };
+    for (const level of layerGroup.children) level.position.y = shownY(level.userData.realY);
+    updateFraming(layerGroup.children.map((level) => level.userData.realY));
+    // La caméra suit l'écart, en gardant l'angle, le déplacement et le zoom choisis.
+    const dy = framing.y - before.y;
+    controls.target.y += dy;
+    camera.position.y += dy;
+    setZoom(camera.zoom * (framing.zoom / before.zoom));
+    clearRuler(); // ses bouts étaient à l'ancienne hauteur
+  }
   function setLayers(layers: Layer3D[], exploded: boolean) {
     clear(layerGroup);
     const below = layers.filter((l) => l.y < 0).sort((a, b) => b.y - a.y)[0];
@@ -365,10 +433,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     const key = `${exploded}:${list.length}`;
     if (key !== lastFraming) {
       lastFraming = key;
-      const ys = [0, WALL_H, ...list.map((l) => (exploded ? l.y * EXPLODE : l.y))];
-      const span = Math.max(...ys) - Math.min(...ys);
-      framing.y = exploded ? (Math.max(...ys) + Math.min(...ys)) / 2 : 0;
-      framing.zoom = exploded ? Math.min(1, Math.hypot(W, H) / (Math.hypot(W, H) + span * 1.5)) : 1;
+      updateFraming(list.map((l) => l.y));
       const offset = camera.position.clone().sub(controls.target);
       controls.target.y = framing.y;
       camera.position.copy(controls.target).add(offset);
@@ -379,7 +444,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
     for (const l of list) {
       // Tout l'étage dans un groupe placé à sa hauteur et à son décalage : sol, murs et volumes en coordonnées de sa carte.
       const level = new THREE.Group();
-      level.position.set(l.x, exploded ? l.y * EXPLODE : l.y, l.z);
+      level.position.set(l.x, shownY(l.y), l.z);
       level.userData = { floorId: l.id, realY: l.y };
       layerGroup.add(level);
       // L'étage du dessous presque net : on le regarde par les trous.
@@ -784,7 +849,7 @@ function createScene(el: HTMLDivElement, imageUrl: string, W: number, H: number,
 
   let disposed = false;
   return {
-    setWalls, setVolumes, setLayers, setLights, setTokens, setFog, setLook, setPings, recenter, clearRuler,
+    setWalls, setVolumes, setLayers, setLights, setTokens, setFog, setLook, setPings, setSpread, clearRuler, camera: cameraApi,
     setHoles(holes: Hole3D[]) {
       ground.geometry.dispose();
       ground.geometry = floorGeometry(W, H, holes, rotation);
