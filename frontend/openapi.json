@@ -1739,6 +1739,77 @@
         }
       }
     },
+    "/api/rooms/{room_id}/instances/{instance_id}/abilities/{ability_id}": {
+      "put": {
+        "tags": [
+          "instances"
+        ],
+        "summary": "Activer ou désactiver un passif à condition libre (MJ)",
+        "description": "Propre à cet exemplaire. Les autres passifs (sans condition, ou selon un moniteur) se calculent tout seuls.",
+        "operationId": "switch_ability_api_rooms__room_id__instances__instance_id__abilities__ability_id__put",
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "instance_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Instance Id"
+            }
+          },
+          {
+            "name": "ability_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ability Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AbilitySwitch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/rooms/{room_id}/instances/{instance_id}": {
       "delete": {
         "tags": [
@@ -2941,6 +3012,229 @@
   },
   "components": {
     "schemas": {
+      "AbilityBonus": {
+        "properties": {
+          "target": {
+            "type": "string",
+            "enum": [
+              "attribut",
+              "competence",
+              "armure",
+              "moniteur"
+            ],
+            "title": "Target"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key",
+            "description": "Attribut (ou `magie`), compétence ou moniteur de condition ; absent pour l'armure."
+          },
+          "value": {
+            "type": "integer",
+            "maximum": 99.0,
+            "minimum": -99.0,
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target",
+          "value"
+        ],
+        "title": "AbilityBonus",
+        "description": "Bonus (ou malus, si négatif) d'un passif."
+      },
+      "AbilityCondition": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "moniteur",
+              "libre"
+            ],
+            "title": "Kind"
+          },
+          "monitor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monitor"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "au_plus",
+              "au_moins"
+            ],
+            "title": "Op",
+            "default": "au_plus"
+          },
+          "percent": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Percent",
+            "description": "Pourcentage du max du moniteur.",
+            "default": 50
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Text",
+            "description": "Condition libre : « la nuit », « dans l'eau »...",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "AbilityCondition",
+        "description": "Quand un passif s'applique. `moniteur` : selon un moniteur, évaluée en jeu. `libre` : activée par le MJ."
+      },
+      "AbilityState": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Id",
+            "description": "Identifiant stable, unique dans la fiche."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "actif",
+              "passif"
+            ],
+            "title": "Kind"
+          },
+          "effect": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Effect",
+            "default": ""
+          },
+          "bonuses": {
+            "items": {
+              "$ref": "#/components/schemas/AbilityBonus"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Bonuses",
+            "default": []
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AbilityCondition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attribute": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attribute"
+          },
+          "skill": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill"
+          },
+          "cost": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cost",
+            "default": 0
+          },
+          "cost_monitor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Monitor",
+            "description": "Moniteur qui paie le coût (mana, endurance...)."
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active",
+            "default": false
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind"
+        ],
+        "title": "AbilityState",
+        "description": "Une capacité et son état : `active` pour un passif en cours, `total` pour un actif relié à des stats."
+      },
+      "AbilitySwitch": {
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active"
+        ],
+        "title": "AbilitySwitch"
+      },
       "AddMember": {
         "properties": {
           "username": {
@@ -2991,6 +3285,42 @@
           "superhuman"
         ],
         "title": "AttributeLimit"
+      },
+      "Bonuses": {
+        "properties": {
+          "attributes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Attributes",
+            "default": {}
+          },
+          "skills": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Skills",
+            "default": {}
+          },
+          "monitors": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Monitors",
+            "default": {}
+          },
+          "armor": {
+            "type": "integer",
+            "title": "Armor",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "Bonuses",
+        "description": "Somme des bonus des passifs en cours."
       },
       "CaptchaConfig": {
         "properties": {
@@ -4936,6 +5266,14 @@
             ],
             "title": "Natural Armor"
           },
+          "abilities": {
+            "items": {
+              "$ref": "#/components/schemas/AbilityState"
+            },
+            "type": "array",
+            "title": "Abilities",
+            "default": []
+          },
           "god_resources": {
             "items": {
               "$ref": "#/components/schemas/GodResourceValue"
@@ -5464,11 +5802,121 @@
             "title": "Natural Armor",
             "description": "Armure naturelle.",
             "default": 0
+          },
+          "abilities": {
+            "items": {
+              "$ref": "#/components/schemas/MonsterAbility"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Abilities",
+            "description": "Capacités actives et passives.",
+            "default": []
           }
         },
         "type": "object",
         "title": "Monster",
         "description": "Propre aux monstres (rules/monsters.py). Absent : fiche de monstre d'avant les caractéristiques, non restreinte."
+      },
+      "MonsterAbility": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Id",
+            "description": "Identifiant stable, unique dans la fiche."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "actif",
+              "passif"
+            ],
+            "title": "Kind"
+          },
+          "effect": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Effect",
+            "default": ""
+          },
+          "bonuses": {
+            "items": {
+              "$ref": "#/components/schemas/AbilityBonus"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Bonuses",
+            "default": []
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AbilityCondition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attribute": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attribute"
+          },
+          "skill": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill"
+          },
+          "cost": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cost",
+            "default": 0
+          },
+          "cost_monitor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Monitor",
+            "description": "Moniteur qui paie le coût (mana, endurance...)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind"
+        ],
+        "title": "MonsterAbility",
+        "description": "Capacité d'un monstre (rules/abilities.py). Un passif a des bonus et une condition facultative ; un actif,\nun attribut, une compétence et un coût facultatifs."
       },
       "MonsterAccess": {
         "properties": {
@@ -7421,6 +7869,24 @@
                 "type": "null"
               }
             ]
+          },
+          "monster_bonuses": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Bonuses"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "monster_abilities": {
+            "items": {
+              "$ref": "#/components/schemas/AbilityState"
+            },
+            "type": "array",
+            "title": "Monster Abilities",
+            "default": []
           },
           "issues": {
             "items": {

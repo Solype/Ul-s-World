@@ -15,6 +15,7 @@ Points de compétence de rôle (PCR) :
 
 from pydantic import BaseModel
 
+from app.rules.abilities import Bonuses, ability_issues, ability_states, active_passives, passive_bonuses
 from app.rules.catalogs import CATALOGS, OPEN_CATALOGS, god_code
 from app.rules.data import (
     ALL_SKILLS,
@@ -32,8 +33,9 @@ from app.rules.data import (
 from app.rules.role_model import RESOURCE_DEFS, RESOURCE_STATS, STATS
 from app.rules.roles import RolePoints, choice_is_valid, compute_role_points
 from app.rules.monsters import GATED_RESOURCES, MONSTER_TRAITS, MonsterAccess, monster_access, monster_issues
+from app.rules.monitors import MONITORS
 from app.rules.traits import TRAITS, TraitEffects, expected_mana_max, trait_effects
-from app.schemas import CharacterBase, CharacterKind, Creation, CreationMode
+from app.schemas import AbilityState, CharacterBase, CharacterKind, Creation, CreationMode
 
 
 class Issue(BaseModel):
@@ -57,6 +59,9 @@ class ValidationReport(BaseModel):
     trait_effects: TraitEffects | None = None
     # Monstres : ce que leurs caractéristiques leur donnent (absent pour les autres personnages).
     monster_access: MonsterAccess | None = None
+    # Monstres : bonus des passifs sans condition, et capacités avec leur total.
+    monster_bonuses: Bonuses | None = None
+    monster_abilities: list[AbilityState] = []
     issues: list[Issue]
 
 
@@ -182,6 +187,11 @@ def validate_character(c: CharacterBase) -> ValidationReport:
         access = monster_access(c.monster.traits)
         for field, message in _monster_access_issues(c, access):
             issue(field, message)
+        for field, message in ability_issues(c, access, {k: m.skill for k, m in MONITORS.items()}):
+            issue(field, message)
+    permanent = active_passives(c)
+    monster_bonuses = passive_bonuses(c, permanent) if access else None
+    monster_abilities = ability_states(c, permanent)
 
     attr_spent = sum(c.attributes.get(a, 0) for a in Attribute)
     groups_spent = sum(group_level_cost(level.pcp) for level in c.skill_groups.values())
@@ -198,6 +208,8 @@ def validate_character(c: CharacterBase) -> ValidationReport:
             skill_group_points_spent=groups_spent,
             money_available=None,
             monster_access=access,
+            monster_bonuses=monster_bonuses,
+            monster_abilities=monster_abilities,
             issues=issues,
         )
 
@@ -366,5 +378,7 @@ def validate_character(c: CharacterBase) -> ValidationReport:
         role_points_outdated=role_points_outdated,
         trait_effects=fx,
         monster_access=access,
+        monster_bonuses=monster_bonuses,
+        monster_abilities=monster_abilities,
         issues=issues,
     )

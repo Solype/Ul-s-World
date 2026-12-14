@@ -238,6 +238,8 @@ class CharacterInstance(Base):
     statuses: Mapped[list] = mapped_column(JSON, default=list)
     # Ressources propres aux dieux, propres à la room : {dieu: {ressource: valeur}} (0 si jamais modifiée).
     god_resources: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    # Passifs à condition libre activés par le MJ : ids de capacités de la fiche (schemas.MonsterAbility).
+    active_abilities: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     # Place dans la room (ordre d'affichage choisi par le MJ) ; une nouvelle instance arrive à la fin.
     position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # Groupe dans la room (NULL : hors groupe). `position` reste l'ordre global : hors groupe, puis groupe par groupe.

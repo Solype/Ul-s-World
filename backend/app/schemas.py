@@ -88,11 +88,58 @@ class Creation(BaseModel):
     role_choices: dict[str, list[str]] = {}
 
 
+# Attribut Magie : hors de `Attribute` (pas de limite d'espèce), rangé dans `character.magic`.
+MAGIC_ATTRIBUTE = "magie"
+
+
+class AbilityBonus(BaseModel):
+    """Bonus (ou malus, si négatif) d'un passif."""
+
+    target: Literal["attribut", "competence", "armure", "moniteur"]
+    key: str | None = Field(None, max_length=50, description="Attribut (ou `magie`), compétence ou moniteur de "
+                            "condition ; absent pour l'armure.")
+    value: int = Field(ge=-99, le=99)
+
+
+class AbilityCondition(BaseModel):
+    """Quand un passif s'applique. `moniteur` : selon un moniteur, évaluée en jeu. `libre` : activée par le MJ."""
+
+    kind: Literal["moniteur", "libre"]
+    monitor: str | None = Field(None, max_length=50)
+    op: Literal["au_plus", "au_moins"] = "au_plus"
+    percent: int = Field(50, ge=0, le=100, description="Pourcentage du max du moniteur.")
+    text: str = Field("", max_length=200, description="Condition libre : « la nuit », « dans l'eau »...")
+
+
+class MonsterAbility(BaseModel):
+    """Capacité d'un monstre (rules/abilities.py). Un passif a des bonus et une condition facultative ; un actif,
+    un attribut, une compétence et un coût facultatifs."""
+
+    id: str = Field(min_length=1, max_length=40, description="Identifiant stable, unique dans la fiche.")
+    name: str = Field(max_length=100)
+    kind: Literal["actif", "passif"]
+    effect: str = Field("", max_length=1000)
+    bonuses: list[AbilityBonus] = Field([], max_length=20)
+    condition: AbilityCondition | None = None
+    attribute: str | None = Field(None, max_length=50)
+    skill: str | None = Field(None, max_length=50)
+    cost: int = Field(0, ge=0)
+    cost_monitor: str | None = Field(None, max_length=50, description="Moniteur qui paie le coût (mana, endurance...).")
+
+
+class AbilityState(MonsterAbility):
+    """Une capacité et son état : `active` pour un passif en cours, `total` pour un actif relié à des stats."""
+
+    active: bool = False
+    total: int | None = None
+
+
 class Monster(BaseModel):
     """Propre aux monstres (rules/monsters.py). Absent : fiche de monstre d'avant les caractéristiques, non restreinte."""
 
     traits: list[str] = Field([], description="Caractéristiques (Physique, Mobile...) et autres traits (Mort vivant...).")
     natural_armor: int = Field(0, ge=0, description="Armure naturelle.")
+    abilities: list[MonsterAbility] = Field([], max_length=50, description="Capacités actives et passives.")
 
 
 class CharacterBase(BaseModel):
@@ -372,8 +419,11 @@ class InstanceRead(BaseModel):
     visibility: InstanceVisibility = InstanceVisibility.REVELE
     # Rang parmi les exemplaires du même personnage (3 loups : 1, 2, 3) ; absent s'il est seul.
     number: int | None = None
-    # Monstres : armure naturelle (absente pour un joueur tant que le monstre n'est pas révélé).
+    # Monstres : armure naturelle, passifs en cours compris (absente pour un joueur tant que le monstre n'est pas révélé).
     natural_armor: int | None = None
+    # Monstres : capacités et leur état (vides pour un joueur tant que le monstre n'est pas révélé). Les max des
+    # `monitors` comptent les passifs en cours, pas `sheet_max`.
+    abilities: list[AbilityState] = []
     # Ressources propres aux dieux de la fiche, avec leur valeur dans la room (absentes pour un joueur tant qu'il
     # n'est pas révélé).
     god_resources: list[GodResourceValue] = []
@@ -394,6 +444,10 @@ class MonsterAdd(BaseModel):
 
 class VisibilityUpdate(BaseModel):
     visibility: InstanceVisibility
+
+
+class AbilitySwitch(BaseModel):
+    active: bool
 
 
 class MonitorChange(BaseModel):

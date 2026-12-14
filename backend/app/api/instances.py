@@ -27,10 +27,12 @@ from app.api.deps import current_user, room_or_404
 from app.db import get_session
 from app.models import Character, CharacterInstance, MapToken, Room, RoomCharacter, RoomGroup, RoomMap, User
 from app.realtime.manager import manager, room_channel
+from app.rules.abilities import ability_states, abilities_of, active_passives, natural_armor
 from app.rules.catalogs import CATALOGS, GodResourceDef
 from app.rules.damage import damage_after_armor
 from app.rules.monitors import bound_monitor, monitor_maxima
 from app.schemas import (
+    AbilitySwitch,
     CharacterKind,
     CharacterRead,
     CharacterSummary,
@@ -83,23 +85,29 @@ def visible_to_players(instance: CharacterInstance) -> bool:
 
 def read_instance(instance: CharacterInstance, gm_view: bool) -> InstanceRead:
     """`gm_view` : vue du MJ, complète. Pour un joueur, on retire ici, côté serveur, les statuts cachés et,
-    tant que le personnage n'est pas révélé, ses moniteurs et son armure naturelle. Un personnage caché
+    tant que le personnage n'est pas révélé, ses moniteurs, son armure naturelle et ses capacités. Un personnage caché
     ne doit pas être lu pour un joueur (`visible_to_players`)."""
     character = instance.link.character
     full = gm_view or instance.visibility == InstanceVisibility.REVELE
-    sheet_max = _sheet_max(instance.link) if full else {}
-    monitors = {k: Monitor(**v) for k, v in instance.monitors.items()} if full else {}
+    sheet = CharacterRead.model_validate(character)
+    passives = active_passives(sheet, instance.monitors, instance.active_abilities)
+    sheet_max = monitor_maxima(sheet) if full else {}
+    # Les max enregistrés ne comptent que les passifs sans condition : on ajoute ici ce que changent les autres.
+    current_max = monitor_maxima(sheet, passives=passives) if full else {}
+    monitors = {k: Monitor(current=v["current"], max=max(0, v["max"] + current_max.get(k, 0) - sheet_max.get(k, 0)))
+                for k, v in instance.monitors.items()} if full else {}
     siblings = instance.link.instances
-    armor = (character.monster or {}).get("natural_armor", 0) if character.kind == CharacterKind.MONSTRE else None
+    armor = natural_armor(sheet, passives) if character.kind == CharacterKind.MONSTRE else None
     return InstanceRead(
         id=instance.id, room_id=instance.room_id,
         character=CharacterSummary.model_validate(character),
         monitors=monitors, sheet_max=sheet_max,
         statuses=[StatusRead(**s) for s in instance.statuses or [] if gm_view or not s.get("hidden")],
-        outdated=full and sheet_max != {k: m.max for k, m in monitors.items()},
+        outdated=full and sheet_max != {k: m["max"] for k, m in instance.monitors.items()},
         visibility=instance.visibility,
         number=siblings.index(instance) + 1 if len(siblings) > 1 and instance in siblings else None,
         natural_armor=armor if full else None,
+        abilities=ability_states(sheet, passives) if full else [],
         god_resources=_god_resources(instance) if full else [],
         position=instance.position, group_id=instance.group_id,
         updated_at=instance.updated_at,
@@ -342,6 +350,23 @@ def set_visibility(room_id: int, instance_id: int, payload: VisibilityUpdate, ba
     for m in shown_maps(instance.link.room):
         push_tokens(background, m, instance.link.room)
     return read
+
+
+@router.put("/{room_id}/instances/{instance_id}/abilities/{ability_id}", response_model=InstanceRead,
+            summary="Activer ou désactiver un passif à condition libre (MJ)")
+def switch_ability(room_id: int, instance_id: int, ability_id: str, payload: AbilitySwitch, background: BackgroundTasks,
+                   user: User = Depends(current_user), session: Session = Depends(get_session)) -> InstanceRead:
+    """Propre à cet exemplaire. Les autres passifs (sans condition, ou selon un moniteur) se calculent tout seuls."""
+    room_or_404(session, room_id, user, gm_only=True)
+    instance = _instance_or_404(session, room_id, instance_id, user)
+    ability = next((a for a in abilities_of(CharacterRead.model_validate(instance.link.character)) if a.id == ability_id), None)
+    if ability is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Capacité introuvable")
+    if ability.kind != "passif" or ability.condition is None or ability.condition.kind != "libre":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Seul un passif à condition libre s'active à la main")
+    others = [a for a in instance.active_abilities or [] if a != ability_id]
+    instance.active_abilities = others + [ability_id] if payload.active else others
+    return _save_and_push(session, background, instance, user)
 
 
 @router.delete("/{room_id}/instances/{instance_id}", status_code=status.HTTP_204_NO_CONTENT,

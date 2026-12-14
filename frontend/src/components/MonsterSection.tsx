@@ -1,15 +1,18 @@
 import { Check } from "lucide-react";
-import type { MonsterProfile, Rules } from "@/api/client";
+import type { MonsterAccess, MonsterProfile, Rules } from "@/api/client";
 import { Field } from "@/components/editor/Section";
 import { Badge } from "@/components/ui/badge";
 import { ATTRIBUTE_LABELS } from "@/lib/labels";
 import { cn } from "@/lib/utils";
+import AbilitiesEditor from "./AbilitiesEditor";
 import NumberStepper from "./NumberStepper";
 
 type Props = {
   rules: Rules;
   /** `null` : fiche de monstre d'avant les caractéristiques, rien n'est restreint tant qu'on n'en coche pas. */
   monster: MonsterProfile | null | undefined;
+  /** Ce que ses caractéristiques lui ouvrent : ce à quoi une capacité peut être reliée. */
+  access: MonsterAccess | null;
   onChange: (monster: MonsterProfile) => void;
 };
 
@@ -19,7 +22,7 @@ type Props = {
  * caractéristique coche celles qu'elle requiert (Civilisé → Intelligent, Empathique) ; décocher retire
  * celles qui en dépendaient. Les autres traits (Mort vivant...) sont descriptifs.
  */
-export default function MonsterSection({ rules, monster, onChange }: Props) {
+export default function MonsterSection({ rules, monster, access, onChange }: Props) {
   const traits = monster?.traits ?? [];
   const defs = Object.entries(rules.monster_traits);
   const base = rules.monster_base_attributes.map((a) => ATTRIBUTE_LABELS[a]).join(", ");
@@ -92,6 +95,9 @@ export default function MonsterSection({ rules, monster, onChange }: Props) {
         <NumberStepper value={monster?.natural_armor ?? 0}
           onChange={(v) => onChange({ traits, ...monster, natural_armor: v })} />
       </Field>
+
+      <AbilitiesEditor rules={rules} access={access} abilities={monster?.abilities ?? []}
+        onChange={(abilities) => onChange({ traits, ...monster, abilities })} />
     </div>
   );
 }

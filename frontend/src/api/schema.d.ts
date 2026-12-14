@@ -569,6 +569,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/rooms/{room_id}/instances/{instance_id}/abilities/{ability_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Activer ou désactiver un passif à condition libre (MJ)
+         * @description Propre à cet exemplaire. Les autres passifs (sans condition, ou selon un moniteur) se calculent tout seuls.
+         */
+        put: operations["switch_ability_api_rooms__room_id__instances__instance_id__abilities__ability_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/rooms/{room_id}/instances/{instance_id}": {
         parameters: {
             query?: never;
@@ -903,6 +923,110 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AbilityBonus
+         * @description Bonus (ou malus, si négatif) d'un passif.
+         */
+        AbilityBonus: {
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "attribut" | "competence" | "armure" | "moniteur";
+            /**
+             * Key
+             * @description Attribut (ou `magie`), compétence ou moniteur de condition ; absent pour l'armure.
+             */
+            key?: string | null;
+            /** Value */
+            value: number;
+        };
+        /**
+         * AbilityCondition
+         * @description Quand un passif s'applique. `moniteur` : selon un moniteur, évaluée en jeu. `libre` : activée par le MJ.
+         */
+        AbilityCondition: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "moniteur" | "libre";
+            /** Monitor */
+            monitor?: string | null;
+            /**
+             * Op
+             * @default au_plus
+             * @enum {string}
+             */
+            op?: "au_plus" | "au_moins";
+            /**
+             * Percent
+             * @description Pourcentage du max du moniteur.
+             * @default 50
+             */
+            percent?: number;
+            /**
+             * Text
+             * @description Condition libre : « la nuit », « dans l'eau »...
+             * @default
+             */
+            text?: string;
+        };
+        /**
+         * AbilityState
+         * @description Une capacité et son état : `active` pour un passif en cours, `total` pour un actif relié à des stats.
+         */
+        AbilityState: {
+            /**
+             * Id
+             * @description Identifiant stable, unique dans la fiche.
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "actif" | "passif";
+            /**
+             * Effect
+             * @default
+             */
+            effect?: string;
+            /**
+             * Bonuses
+             * @default []
+             */
+            bonuses?: components["schemas"]["AbilityBonus"][];
+            condition?: components["schemas"]["AbilityCondition"] | null;
+            /** Attribute */
+            attribute?: string | null;
+            /** Skill */
+            skill?: string | null;
+            /**
+             * Cost
+             * @default 0
+             */
+            cost?: number;
+            /**
+             * Cost Monitor
+             * @description Moniteur qui paie le coût (mana, endurance...).
+             */
+            cost_monitor?: string | null;
+            /**
+             * Active
+             * @default false
+             */
+            active?: boolean;
+            /** Total */
+            total?: number | null;
+        };
+        /** AbilitySwitch */
+        AbilitySwitch: {
+            /** Active */
+            active: boolean;
+        };
         /** AddMember */
         AddMember: {
             /** Username */
@@ -921,6 +1045,38 @@ export interface components {
             max: number;
             /** Superhuman */
             superhuman: number;
+        };
+        /**
+         * Bonuses
+         * @description Somme des bonus des passifs en cours.
+         */
+        Bonuses: {
+            /**
+             * Attributes
+             * @default {}
+             */
+            attributes?: {
+                [key: string]: number;
+            };
+            /**
+             * Skills
+             * @default {}
+             */
+            skills?: {
+                [key: string]: number;
+            };
+            /**
+             * Monitors
+             * @default {}
+             */
+            monitors?: {
+                [key: string]: number;
+            };
+            /**
+             * Armor
+             * @default 0
+             */
+            armor?: number;
         };
         /**
          * CaptchaConfig
@@ -1930,6 +2086,11 @@ export interface components {
             /** Natural Armor */
             natural_armor?: number | null;
             /**
+             * Abilities
+             * @default []
+             */
+            abilities?: components["schemas"]["AbilityState"][];
+            /**
              * God Resources
              * @default []
              */
@@ -2200,6 +2361,56 @@ export interface components {
              * @default 0
              */
             natural_armor?: number;
+            /**
+             * Abilities
+             * @description Capacités actives et passives.
+             * @default []
+             */
+            abilities?: components["schemas"]["MonsterAbility"][];
+        };
+        /**
+         * MonsterAbility
+         * @description Capacité d'un monstre (rules/abilities.py). Un passif a des bonus et une condition facultative ; un actif,
+         *     un attribut, une compétence et un coût facultatifs.
+         */
+        MonsterAbility: {
+            /**
+             * Id
+             * @description Identifiant stable, unique dans la fiche.
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "actif" | "passif";
+            /**
+             * Effect
+             * @default
+             */
+            effect?: string;
+            /**
+             * Bonuses
+             * @default []
+             */
+            bonuses?: components["schemas"]["AbilityBonus"][];
+            condition?: components["schemas"]["AbilityCondition"] | null;
+            /** Attribute */
+            attribute?: string | null;
+            /** Skill */
+            skill?: string | null;
+            /**
+             * Cost
+             * @default 0
+             */
+            cost?: number;
+            /**
+             * Cost Monitor
+             * @description Moniteur qui paie le coût (mana, endurance...).
+             */
+            cost_monitor?: string | null;
         };
         /**
          * MonsterAccess
@@ -3144,6 +3355,12 @@ export interface components {
             role_points_outdated?: boolean;
             trait_effects?: components["schemas"]["TraitEffects"] | null;
             monster_access?: components["schemas"]["MonsterAccess"] | null;
+            monster_bonuses?: components["schemas"]["Bonuses"] | null;
+            /**
+             * Monster Abilities
+             * @default []
+             */
+            monster_abilities?: components["schemas"]["AbilityState"][];
             /** Issues */
             issues: components["schemas"]["Issue"][];
         };
@@ -4399,6 +4616,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["VisibilityUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    switch_ability_api_rooms__room_id__instances__instance_id__abilities__ability_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                instance_id: number;
+                ability_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AbilitySwitch"];
             };
         };
         responses: {
