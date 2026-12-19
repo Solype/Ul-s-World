@@ -1,7 +1,7 @@
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Box, Boxes, ChevronsDown, ChevronsUp, CircleHelp, Eye, EyeOff, Grid3x3,
-  Image as ImageIcon, Layers, LocateFixed, Map as MapIcon, Maximize, Maximize2, Minimize, RotateCcw, RotateCw, Ruler, Settings2,
-  SquareArrowDown, SquareDashed, Trash2, Upload, X, ZoomIn, ZoomOut,
+  Layers, LocateFixed, Map as MapIcon, MapPin, Maximize, Maximize2, Minimize, RotateCcw, RotateCw, Ruler, Settings2,
+  Square, SquareArrowDown, SquareDashed, Trash2, Upload, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import {
   lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
@@ -59,6 +59,8 @@ type Props = {
 const COLORS: Record<CharacterKind, string> = { pj: "#2563eb", pnj: "#d97706", monstre: "#dc2626" };
 // Zones déjà vues : gardées par carte dans le navigateur, pour survivre à un rechargement.
 const EXPLORED_MAX = 300;
+// « Cases » en 2D : les couleurs du plan de la vue 3D (pas importées : Three.js viendrait avec).
+const PLAN_FLOOR = "#fafaf9", PLAN_GRID = "#a8a29e", PLAN_WALL = "#292524";
 const CELL_MIN = 4, CELL_MAX = 240; // pixels par case
 const CLICK_SLOP = 6; // pixels : au-delà, on fait glisser la carte, ce n'est plus un clic
 const LONG_PRESS_MS = 550; // appui long au doigt : ping
@@ -172,6 +174,7 @@ export default function MapView({
   const [view, setView] = useState<"2d" | "3d">(() => load(VIEW_KEY) === "3d" ? "3d" : "2d");
   const [grid, setGrid] = useState(() => load(GRID_KEY) === "1");
   const [measuring, setMeasuring] = useState(false);
+  const [pinging, setPinging] = useState(false); // bouton « Ping » : le prochain endroit touché est montré aux autres
   const [ruler, setRuler] = useState<{ a: Point; b: Point } | null>(null);
   // Outils « Volume » et « Trou » (MJ) : glisser de case en case trace un bloc de `volumeHeight` cases, ou un trou ;
   // toucher un bloc (un trou) l'efface.
@@ -181,7 +184,7 @@ export default function MapView({
   const toggleView = () => setView((v) => { const next = v === "3d" ? "2d" : "3d"; save(VIEW_KEY, next); return next; });
   const toggleGrid = () => setGrid((g) => { save(GRID_KEY, g ? "0" : "1"); return !g; });
   const [full, setFull] = useState(false); // plein écran (dans la page : l'app Android n'a pas l'API Fullscreen)
-  // Vue 3D : image ou plan, étages éclatés ; retenus par le navigateur (on change d'étage = nouvelle vue).
+  // Image ou cases seules (2D et 3D), étages éclatés (3D) ; retenus par le navigateur (on change d'étage = nouvelle vue).
   const camera = useRef<Camera3D | null>(null);
   const [showImage, setShowImage] = useState(() => load(IMAGE_KEY) !== "0");
   const toggleImage = () => setShowImage((s) => { save(IMAGE_KEY, s ? "0" : "1"); return !s; });
@@ -303,6 +306,7 @@ export default function MapView({
       setPlacing(null);
       setRuler(null);
       setMeasuring(false);
+      setPinging(false);
       setDrawing(null);
       setSketch(null);
     };
@@ -406,7 +410,7 @@ export default function MapView({
     return { x: p.x, y: p.y };
   };
   const grab = (e: PointerEvent, t: MapToken) => {
-    if (measuring || drawing || !canMove(byId.get(t.instance_id)!)) return;
+    if (measuring || drawing || pinging || !canMove(byId.get(t.instance_id)!)) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrag({ id: t.instance_id, x: t.x, y: t.y });
@@ -426,7 +430,9 @@ export default function MapView({
   const pressTimer = useRef(0);
   const cancelPress = () => { window.clearTimeout(pressTimer.current); pressTimer.current = 0; };
   const ping = (p: { x: number; y: number }) => {
-    if (onPing && p.x >= 0 && p.y >= 0 && p.x <= map.width && p.y <= map.height) onPing(+p.x.toFixed(2), +p.y.toFixed(2));
+    if (!onPing || p.x < 0 || p.y < 0 || p.x > map.width || p.y > map.height) return;
+    setPinging(false);
+    onPing(+p.x.toFixed(2), +p.y.toFixed(2));
   };
   const midpoint = () => {
     const [a, b] = [...pointers.current.values()];
@@ -542,6 +548,7 @@ export default function MapView({
 
   const click = async (e: MouseEvent) => {
     if (swallowClick.current) { swallowClick.current = false; return; }
+    if (pinging) return ping(toMap(e));
     if (placing === null) return;
     const id = placing, p = toMap(e);
     setPlacing(null);
@@ -607,6 +614,7 @@ export default function MapView({
     if (before && (before.x !== x || before.y !== y)) await onMove(id, x, y);
   };
   const ground3d = async (x3: number, y3: number) => {
+    if (pinging) return ping({ x: x3, y: y3 });
     if (placing === null) return;
     const id = placing;
     setPlacing(null);
@@ -621,12 +629,13 @@ export default function MapView({
     const i = byId.get(infoToken.instance_id)!;
     return [`${fullName(i)}${i.visibility === "cache" ? " (caché)" : ""}`, ...tokenInfo(i, defs, secret).lines];
   })();
-  /** Un seul mode à la fois : poser, mesurer ou dessiner. */
+  /** Un seul mode à la fois : poser, mesurer, montrer ou dessiner. */
   const stopModes = () => {
-    setPlacing(null); setMeasuring(false); setRuler(null); setMeasure3d(null); setDrawing(null); setSketch(null);
+    setPlacing(null); setMeasuring(false); setPinging(false); setRuler(null); setMeasure3d(null); setDrawing(null); setSketch(null);
   };
   const draw = (kind: "volume" | "hole") => { const on = drawing !== kind; stopModes(); if (on) setDrawing(kind); };
   const hint = placingName ? `Touche une case pour poser ${placingName}`
+    : pinging ? "Touche l'endroit à montrer aux autres"
     : measuring && view === "3d" ? measure3dText ?? "Glisse d'un point à un autre : sol, haut d'un volume, autre étage"
     : measuring ? "Glisse d'une case à une autre pour mesurer"
     : drawing && view === "2d" ? `Glisse pour dessiner ${drawing === "hole" ? "un trou" : "un volume"} · touche-le pour l'effacer`
@@ -639,7 +648,22 @@ export default function MapView({
       ...(floorList.length ? ["Éclaté : écarter les étages avec le curseur, toucher un étage pour l'ouvrir"] : [])]
     : [touch ? "Glisser : défiler · pincer : zoomer" : "Glisser le fond : défiler · molette : zoomer"];
   help.push("Glisser un pion pour le déplacer, le toucher pour ses infos");
-  if (onPing) help.push(touch ? "Appui long : montrer un endroit aux autres" : "Double-clic : montrer un endroit aux autres");
+  if (onPing) help.push(`Ping (ou ${touch ? "appui long" : "double-clic"}) : montrer un endroit aux autres`);
+  /** Le sol d'une carte : son image, ou seulement ses cases et ses murs. */
+  const ground = (m: RoomMap) => {
+    const r = m.rotation ?? 0;
+    return showImage ? (
+      <image href={`/api/rooms/${roomId}/maps/${m.id}/image`} preserveAspectRatio="none"
+        width={r % 180 ? m.height : m.width} height={r % 180 ? m.width : m.height} transform={imageTransform(r, m.width, m.height)} />
+    ) : (
+      <>
+        <rect width={m.width} height={m.height} fill={PLAN_FLOOR} />
+        <rect width={m.width} height={m.height} fill={`url(#${gridId})`} />
+        <path d={m.walls.map(([x1, y1, x2, y2]) => `M${x1} ${y1}L${x2} ${y2}`).join("")} fill="none" stroke={PLAN_WALL}
+          strokeWidth={0.14} strokeLinecap="round" />
+      </>
+    );
+  };
 
   return (
     <div className={cn("flex flex-col gap-2",
@@ -653,7 +677,7 @@ export default function MapView({
           <MapScene3D imageUrl={`/api/rooms/${roomId}/maps/${map.id}/image`} width={W} height={H} rotation={rotation}
             holes={holes3d} walls={walls3d}
             doors={map.doors} lights={map.lights} volumes={volumes3d} layers={layers3d} tokens={tokens3d} fog={fog3d}
-            placing={placing !== null}
+            placing={placing !== null || pinging}
             onDoor={isGM ? onDoor : undefined} onGround={ground3d} onDrop={drop3d}
             cameraRef={camera} showImage={showImage} exploded={exploded} spread={spread} measuring={measuring} onMeasure={setMeasure3d}
             pings={pings} onPing={onPing ? (x, y) => ping({ x, y }) : undefined} onToken={setInfo} onPickFloor={onPickFloor} />
@@ -664,20 +688,15 @@ export default function MapView({
         <div className="flex min-h-full w-max min-w-full items-center justify-center p-16">
         <svg ref={svg} width={W * cell} height={H * cell} viewBox={`0 0 ${W} ${H}`}
           className={cn("block shrink-0 touch-none select-none [-webkit-touch-callout:none]",
-            placing !== null || measuring || drawing ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing")}
+            placing !== null || measuring || drawing || pinging ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing")}
           onClick={click} onDoubleClick={(e) => { if (placing === null && !measuring && !drawing) ping(toMap(e)); }}
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerCancel}
           onContextMenu={(e) => e.preventDefault()}>
-          <image href={`/api/rooms/${roomId}/maps/${map.id}/image`} preserveAspectRatio="none"
-            width={rotation % 180 ? H : W} height={rotation % 180 ? W : H} transform={imageTransform(rotation, W, H)} />
-          {grid && (
-            <>
-              <pattern id={gridId} width={1} height={1} patternUnits="userSpaceOnUse">
-                <path d="M 1 0 L 0 0 0 1" fill="none" stroke="rgba(255,255,255,0.35)" strokeWidth={px} />
-              </pattern>
-              <rect width={W} height={H} fill={`url(#${gridId})`} pointerEvents="none" />
-            </>
-          )}
+          <pattern id={gridId} width={1} height={1} patternUnits="userSpaceOnUse">
+            <path d="M 1 0 L 0 0 0 1" fill="none" stroke={showImage ? "rgba(255,255,255,0.35)" : PLAN_GRID} strokeWidth={px * (showImage ? 1 : 2)} />
+          </pattern>
+          {ground(map)}
+          {grid && showImage && <rect width={W} height={H} fill={`url(#${gridId})`} pointerEvents="none" />}
           {/* L'étage du dessous, vu par les trous : son image, son brouillard (ce que les PJ y voient, d'en bas ou d'en
               haut), ses pions ; un voile dit qu'il est plus bas. shortcut: un seul étage, pas celui d'encore en dessous. */}
           {below && belowAt && (map.holes ?? []).length > 0 && (
@@ -687,10 +706,7 @@ export default function MapView({
               </clipPath>
               <rect width={W} height={H} fill="#0a0a0a" />
               <g transform={`translate(${belowAt.x - here.x} ${belowAt.z - here.z})`}>
-                <image href={`/api/rooms/${roomId}/maps/${below.id}/image`} preserveAspectRatio="none"
-                  width={(below.rotation ?? 0) % 180 ? below.height : below.width}
-                  height={(below.rotation ?? 0) % 180 ? below.width : below.height}
-                  transform={imageTransform(below.rotation ?? 0, below.width, below.height)} />
+                {ground(below)}
                 {fog && (
                   <>
                     <mask id={belowMaskId}>
@@ -715,8 +731,8 @@ export default function MapView({
             </g>
           )}
           {map.doors.map((d) => (
-            <g key={d.id} className={cn(isGM && !measuring && "cursor-pointer")}
-              onClick={isGM && !measuring ? (e) => { e.stopPropagation(); if (!swallowClick.current) onDoor(d.id, !d.closed); swallowClick.current = false; } : undefined}>
+            <g key={d.id} className={cn(isGM && !measuring && !pinging && "cursor-pointer")}
+              onClick={isGM && !measuring && !pinging ? (e) => { e.stopPropagation(); if (!swallowClick.current) onDoor(d.id, !d.closed); swallowClick.current = false; } : undefined}>
               <title>{`Porte ${d.closed ? "fermée" : "ouverte"}${isGM ? " : clic pour l'ouvrir ou la fermer" : ""}`}</title>
               {/* Zone de clic plus large au doigt. */}
               <line x1={d.a[0]} y1={d.a[1]} x2={d.b[0]} y2={d.b[1]} stroke="transparent" strokeWidth={touch ? 1 : 0.6} />
@@ -761,7 +777,7 @@ export default function MapView({
             strokeWidth={px * 2} pointerEvents="none" />}
           {tokens.map((t) => {
             const i = byId.get(t.instance_id)!;
-            const movableToken = canMove(i) && !measuring && !drawing;
+            const movableToken = canMove(i) && !measuring && !drawing && !pinging;
             const lifted = touch && drag?.id === t.instance_id; // au doigt, le pion glissé passe au-dessus du doigt
             const s = tokenInfo(i, defs, secret);
             const ringsTop = RING_R + Math.max(s.rings.length - 1, 0) * RING_STEP + RING_STROKE;
@@ -900,10 +916,15 @@ export default function MapView({
         <Tool label="Mesurer" text on={measuring} onClick={() => { const on = !measuring; stopModes(); setMeasuring(on); }}
           title={view === "3d" ? "Glisser d'un point à un autre (sol, volume, autre étage) : distance et hauteur"
             : "Glisser d'une case à une autre pour mesurer la distance (Échap pour arrêter)"}><Ruler /></Tool>
-        {view === "2d"
-          ? <Tool label="Grille" text on={grid} onClick={toggleGrid}><Grid3x3 /></Tool>
-          : <Tool label="Image" text on={showImage} onClick={toggleImage}
-            title={showImage ? "Voir un plan clair quadrillé à la place de l'image" : "Afficher l'image de la carte au sol"}><ImageIcon /></Tool>}
+        {onPing && (
+          <Tool label="Ping" text on={pinging} onClick={() => { const on = !pinging; stopModes(); setPinging(on); }}
+            title={`Montrer un endroit aux autres (ou ${touch ? "appui long" : "double-clic"} sur la carte)`}><MapPin /></Tool>
+        )}
+        <Tool label="Cases" text on={!showImage} onClick={toggleImage}
+          title={showImage ? "Cases seules : cacher l'image, garder les cases, les murs et les pions" : "Afficher l'image de la carte"}><Grid3x3 /></Tool>
+        {view === "2d" && showImage && (
+          <Tool label="Grille" text on={grid} onClick={toggleGrid} title="Quadrillage par-dessus l'image"><Square /></Tool>
+        )}
         {view === "2d" && onVolumes && (
           <Tool label="Volume" text on={drawing === "volume"} onClick={() => draw("volume")}
             title="Dessiner des volumes (estrade, pilier, caisse) : ils bloquent la vue"><Boxes /></Tool>
@@ -925,7 +946,7 @@ export default function MapView({
           </PopoverContent>
         </Popover>
       </div>
-      {/* Mode en cours (poser, mesurer, dessiner) : ce qu'il faut faire, et l'arrêter. */}
+      {/* Mode en cours (poser, mesurer, montrer, dessiner) : ce qu'il faut faire, et l'arrêter. */}
       {hint && (
         <div className={cn(PANEL, "absolute left-1/2 top-14 w-max max-w-[calc(100%-1rem)] -translate-x-1/2 gap-2 pl-3 text-sm pointer-coarse:top-16")}>
           <span>{hint}</span>

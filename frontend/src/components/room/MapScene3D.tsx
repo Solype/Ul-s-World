@@ -93,7 +93,7 @@ const WALL_H = 1; // un peu plus haut qu'un pion : on voit encore dans les pièc
 const FOCUS_CELLS = 14; // cases visibles en hauteur, au plus, quand on centre sur un pion
 const LONG_PRESS_MS = 550; // appui long au doigt : ping
 // Plan : papier, sol, quadrillage, murs. Image : fond sombre.
-const PAPER = "#d6d3d1", FLOOR = "#fafaf9", GRID = "#e7e5e4", DARK = "#101114";
+const PAPER = "#d6d3d1", FLOOR = "#fafaf9", GRID = "#a8a29e", DARK = "#101114";
 const PLAN_WALL = new THREE.Color("#292524"), PLAN_WALL_DIM = new THREE.Color("#a8a29e");
 const WALL_T = 0.14;
 const DOOR_T = 0.1;
