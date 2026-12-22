@@ -43,6 +43,32 @@ export default function RoomList({ onOpen }: Props) {
         <p className="text-sm text-muted-foreground">Les tables de jeu : celles que tu mènes en MJ et celles où tu joues.</p>
       </div>
 
+      {rooms === null ? (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-24 rounded-xl" />)}
+        </div>
+      ) : rooms.length === 0 ? (
+        <Card className="items-center py-10 text-center">
+          <Users className="size-10 text-muted-foreground" />
+          <CardDescription>Aucune room pour l'instant : crée la tienne, ou rejoins celle de ton MJ avec son code.</CardDescription>
+        </Card>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {rooms.map((r) => (
+            <Card key={r.id} className="relative transition-shadow hover:shadow-md hover:ring-1 hover:ring-primary/30">
+              <CardHeader>
+                <CardTitle className="font-heading text-base">
+                  <a href={`#/room/${r.id}`} className="outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset">{r.name}</a>
+                </CardTitle>
+                <CardDescription className="flex items-center gap-1.5">
+                  {r.gm.id === user.id ? <Badge>MJ</Badge> : <span>MJ : {r.gm.username}</span>}
+                </CardDescription>
+              </CardHeader>
+            </Card>
+          ))}
+        </div>
+      )}
+
       <div className="grid gap-4 md:grid-cols-2">
         <Card>
           <CardHeader>
@@ -72,31 +98,6 @@ export default function RoomList({ onOpen }: Props) {
           </CardContent>
         </Card>
       </div>
-
-      {rooms === null ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-24 rounded-xl" />)}
-        </div>
-      ) : rooms.length === 0 ? (
-        <Card className="items-center py-10 text-center">
-          <Users className="size-10 text-muted-foreground" />
-          <CardDescription>Aucune room pour l'instant.</CardDescription>
-        </Card>
-      ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {rooms.map((r) => (
-            <Card key={r.id} className="cursor-pointer transition-shadow hover:shadow-md hover:ring-1 hover:ring-primary/30"
-              onClick={() => onOpen(r.id)}>
-              <CardHeader>
-                <CardTitle className="font-heading text-base">{r.name}</CardTitle>
-                <CardDescription className="flex items-center gap-1.5">
-                  {r.gm.id === user.id ? <Badge>MJ</Badge> : <span>MJ : {r.gm.username}</span>}
-                </CardDescription>
-              </CardHeader>
-            </Card>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

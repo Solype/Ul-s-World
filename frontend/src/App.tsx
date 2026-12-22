@@ -1,5 +1,5 @@
 import { LogOut, ScrollText, Swords, UserRound, Users } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, type CharacterKind } from "./api/client";
 import { AuthProvider, useAuth, useUser } from "./auth/AuthContext";
@@ -8,6 +8,9 @@ import ThemeToggle from "./components/ThemeToggle";
 import UpdateApp from "./components/UpdateApp";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
+import {
+  Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from "./components/ui/dialog";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "./components/ui/dropdown-menu";
@@ -107,14 +110,30 @@ function Layout() {
   const [view, setViewState] = useState<View>(() => parseHash(location.hash));
   const rulesPanel = useRulesPanel();
   const [listKind, setListKind] = useState<CharacterKind>(view.page === "list" ? view.kind : "pj");
+  // Éditeur avec des modifications non enregistrées : tout départ (menu, lien, bouton Retour) demande confirmation.
+  const unsaved = useRef(false);
+  const shownHash = useRef(location.hash);
+  const [leavingTo, setLeavingTo] = useState<string | null>(null);
   useEffect(() => {
     const onHash = () => {
+      if (unsaved.current) {
+        setLeavingTo(location.hash);
+        history.pushState(null, "", shownHash.current || "#/"); // on reste sur l'éditeur (sans `hashchange`)
+        return;
+      }
+      shownHash.current = location.hash;
       const v = parseHash(location.hash);
       setViewState(v);
       if (v.page === "list") setListKind(v.kind);
     };
+    // Fermer ou recharger l'onglet : c'est le navigateur qui demande.
+    const onUnload = (e: BeforeUnloadEvent) => { if (unsaved.current) e.preventDefault(); };
     window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("beforeunload", onUnload);
+    };
   }, []);
   const setView = (v: View) => { location.hash = toHash(v); };
   const back = () => (history.length > 1 ? history.back() : setView({ page: "list", kind: listKind }));
@@ -123,19 +142,19 @@ function Layout() {
   return (
     <div className="min-h-svh">
       <header className="sticky top-0 z-50 border-b bg-background/80 backdrop-blur print:hidden">
-        <div className="flex h-14 items-center gap-3 px-4">
-          <button className="flex items-center gap-2 text-primary" aria-label="NewMannheim, accueil" onClick={() => setView({ page: "list", kind: listKind })}>
+        <div className="flex h-14 items-center gap-1 px-2 sm:gap-3 sm:px-4">
+          <button className="flex items-center gap-2 p-2 text-primary" aria-label="NewMannheim, accueil" onClick={() => setView({ page: "list", kind: listKind })}>
             <Swords className="size-5" />
             <span className="hidden font-heading text-lg font-semibold md:inline">NewMannheim</span>
           </button>
           <nav className="flex items-center gap-1">
             <Button variant={["list", "edit", "sheet", "blank"].includes(view.page) ? "secondary" : "ghost"} size="sm"
               aria-label="Personnages" onClick={() => setView({ page: "list", kind: listKind })}>
-              <UserRound data-icon="inline-start" /><span className="hidden sm:inline">Personnages</span>
+              <UserRound data-icon="inline-start" /><span className="sm:hidden">Persos</span><span className="hidden sm:inline">Personnages</span>
             </Button>
             <Button variant={["rooms", "room"].includes(view.page) ? "secondary" : "ghost"} size="sm"
               aria-label="Rooms" onClick={() => setView({ page: "rooms" })}>
-              <Users data-icon="inline-start" /><span className="hidden sm:inline">Rooms</span>
+              <Users data-icon="inline-start" /><span>Rooms</span>
             </Button>
           </nav>
           <div className="ml-auto flex items-center gap-1">
@@ -161,7 +180,8 @@ function Layout() {
                 onSheet={(id) => setView({ page: "sheet", id })} />
             )}
             {view.page === "edit" && (
-              <CharacterEditor key={toHash(view)} id={view.id} kind={view.kind} onClose={back} />
+              <CharacterEditor key={toHash(view)} id={view.id} kind={view.kind} onClose={back}
+                onUnsaved={(v) => { unsaved.current = v; }} />
             )}
             {view.page === "sheet" && <CharacterSheet id={view.id} onClose={back} />}
             {view.page === "blank" && <BlankSheet onClose={back} />}
@@ -179,6 +199,22 @@ function Layout() {
         </main>
         {!onRulesPage && <RulesPanel />}
       </div>
+      <Dialog open={leavingTo !== null} onOpenChange={(open) => !open && setLeavingTo(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Quitter sans enregistrer ?</DialogTitle>
+            <DialogDescription>Les modifications de ce personnage seront perdues.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild><Button variant="outline">Continuer l'édition</Button></DialogClose>
+            <Button variant="destructive" onClick={() => {
+              unsaved.current = false;
+              location.hash = leavingTo || "#/";
+              setLeavingTo(null);
+            }}>Quitter sans enregistrer</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

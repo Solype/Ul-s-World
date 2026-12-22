@@ -81,9 +81,13 @@ function sectionOf(field: string): SectionId {
 
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 
-type Props = { id: number | null; kind: CharacterKind; onClose: () => void };
+type Props = {
+  id: number | null; kind: CharacterKind; onClose: () => void;
+  /** Des modifications attendent d'être enregistrées (ou plus) : l'app demande avant de quitter. */
+  onUnsaved: (unsaved: boolean) => void;
+};
 
-export default function CharacterEditor({ id, kind, onClose }: Props) {
+export default function CharacterEditor({ id, kind, onClose, onUnsaved }: Props) {
   const rules = useRules();
   // Un PJ se crée selon les règles ; PNJ et monstres en saisie libre (modifiable).
   // Un nouveau monstre part de l'entité de base : ses caractéristiques lui ouvrent le reste.
@@ -98,6 +102,8 @@ export default function CharacterEditor({ id, kind, onClose }: Props) {
   // Modification hors règles (personnage selon les règles déjà enregistré) : ni bornes ni valeurs imposées
   // par les rôles ; la validation reste affichée, à titre indicatif. Vaut pour cette modification seulement.
   const [offRules, setOffRules] = useState(false);
+
+  useEffect(() => () => onUnsaved(false), []); // plus d'éditeur, plus rien à perdre
 
   useEffect(() => {
     if (id === null) return;
@@ -133,7 +139,8 @@ export default function CharacterEditor({ id, kind, onClose }: Props) {
     );
   }
 
-  const set = (patch: Partial<CharacterInput>) => setC((prev) => ({ ...prev, ...patch }));
+  // Toute saisie passe par `set` (pas le chargement ni les points des rôles, qui appellent `setC`).
+  const set = (patch: Partial<CharacterInput>) => { onUnsaved(true); setC((prev) => ({ ...prev, ...patch })); };
   const rulesMode = c.creation_mode !== "free";
   // Règles imposées à la saisie (bornes, valeurs des rôles en lecture seule) : pas hors règles.
   const strict = rulesMode && !offRules;
@@ -183,6 +190,7 @@ export default function CharacterEditor({ id, kind, onClose }: Props) {
       toast.error("Enregistrement impossible", { description: JSON.stringify(res.error).slice(0, 200) });
     } else {
       toast.success(`${c.name} enregistré`, { description: report?.valid ? "Personnage valide." : "Brouillon : il reste des points à compléter." });
+      onUnsaved(false);
       onClose();
     }
   };

@@ -149,7 +149,7 @@ export default function CharacterSheet({ id, onClose, embedded = false }: {
     <div className="flex flex-col gap-4">
       <div className={cn("flex flex-wrap items-center gap-2 print:hidden", embedded && "pr-8")}>
         {!embedded && <Button variant="ghost" size="icon" aria-label="Retour" onClick={onClose}><ArrowLeft /></Button>}
-        <h1 className="flex-1 truncate text-xl font-semibold">Fiche de {c.name}</h1>
+        <h1 className="min-w-0 flex-1 basis-56 truncate text-xl font-semibold">Fiche de {c.name}</h1>
         {(c.owner?.id === user.id || user.is_admin) && <TokenModelButtons c={c} onChange={setC} />}
         <Button variant="outline" onClick={() => exportCharacter(id)}><FileJson data-icon="inline-start" />JSON</Button>
         {embedded ? (

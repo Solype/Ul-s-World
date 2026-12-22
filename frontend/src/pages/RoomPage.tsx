@@ -1,5 +1,5 @@
 import {
-  ArrowLeft, Check, Copy, Crown, FileText, FolderPlus, LogOut, PanelRightClose, PanelRightOpen, Pencil, Plus, RefreshCw,
+  ArrowLeft, Check, Copy, Crown, FileText, FolderPlus, LogOut, MoreHorizontal, PanelRightClose, PanelRightOpen, Pencil, Plus, RefreshCw,
   Send, Skull, Trash2, UserPlus, Users, UserX, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
@@ -19,6 +19,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -40,6 +43,7 @@ type Props = {
 };
 
 const HISTORY_PAGE = 50;
+const TAB_KEY = "newmannheim.room-tab"; // dernier onglet ouvert (En jeu ou Carte) : un rechargement y revient
 const path = (room_id: number) => ({ params: { path: { room_id } } });
 /** Personnages en jeu dans l'ordre choisi par le MJ. */
 const byPosition = (list: Instance[]) => [...list].sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.id - b.id);
@@ -75,10 +79,27 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
   const [floorTokens, setFloorTokens] = useState<Record<number, MapToken[]>>({});
   const [floorsVersion, setFloorsVersion] = useState(0);
   const pingKey = useRef(0);
-  const [view, setView] = useState<"plaquettes" | "carte">("plaquettes");
+  // « chat » : onglet des petits écrans seulement ; sur grand écran, le chat est toujours à côté.
+  const [view, setView] = useState<"plaquettes" | "carte" | "chat">(() => {
+    try { return localStorage.getItem(TAB_KEY) === "carte" ? "carte" : "plaquettes"; } catch { return "plaquettes"; }
+  });
+  const [unread, setUnread] = useState(false);
+  const openTab = (v: typeof view) => {
+    setView(v);
+    if (v === "chat") return setUnread(false);
+    try { localStorage.setItem(TAB_KEY, v); } catch { /* navigation privée : non retenu */ }
+  };
+  // Tablette tournée en largeur : le chat repasse à côté, son onglet n'existe plus.
+  useEffect(() => {
+    const wide = matchMedia("(min-width: 64rem)");
+    const change = () => { if (wide.matches) setView((v) => (v === "chat" ? "plaquettes" : v)); };
+    wide.addEventListener("change", change);
+    return () => wide.removeEventListener("change", change);
+  }, []);
   const [hideChat, setHideChat] = useState(false); // carte : membres et chat masqués (grand écran)
   const wideMap = view === "carte" && hideChat;
   const [confirm, setConfirm] = useState<"leave" | "delete" | null>(null);
+  const [excluding, setExcluding] = useState<UserPublic | null>(null); // joueur que le MJ s'apprête à exclure
   // PJ que le MJ s'apprête à retirer de la room depuis sa carte.
   const [removingPc, setRemovingPc] = useState<Instance["character"] | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -334,7 +355,10 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
 
   useChannel(room ? `room:${id}` : null, (event) => {
     if (event.type === "room.presence") setOnline(event.online);
-    if (event.type === "room.message") addMessage(event.message);
+    if (event.type === "room.message") {
+      addMessage(event.message);
+      if (view !== "chat" && event.message.author?.id !== user.id) setUnread(true);
+    }
     // Un PJ qui entre ou sort change aussi ce que voit le groupe sur la carte.
     if (event.type === "room.characters") { refreshCharacters(); loadInstances(); loadMap(); }
     if (event.type === "room.maps") loadMaps();
@@ -433,31 +457,38 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
           <div className="min-w-0">
             <h1 className="text-2xl font-semibold break-words">
               {room.name}
-              {isGM && (
-                <Button variant="ghost" size="icon-sm" className="ml-1 align-middle" aria-label="Renommer"
-                  onClick={() => setRenaming(room.name)}><Pencil /></Button>
-              )}
             </h1>
             <p className="text-sm text-muted-foreground">{isGM ? "Tu es le MJ de cette room." : `MJ : ${room.gm.username}`}</p>
           </div>
+          {/* Actions rares ou définitives : rangées, loin de celles qui servent en jeu. */}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="max-sm:ml-auto" aria-label="Options de la room" title="Options de la room"><MoreHorizontal /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {isGM ? <>
+                <DropdownMenuItem onSelect={() => setRenaming(room.name)}><Pencil />Renommer</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={() => setConfirm("delete")}><Trash2 />Supprimer la room</DropdownMenuItem>
+              </> : (
+                <DropdownMenuItem variant="destructive" onSelect={() => setConfirm("leave")}><LogOut />Quitter la room</DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
           <Button variant="outline" onClick={() => setCharactersOpen(true)}>
             <Users data-icon="inline-start" />Personnages
             {isGM && pendingCount > 0 && <Badge title="Propositions à valider">{pendingCount}</Badge>}
           </Button>
           {isGM && (
-            <Button variant="outline" onClick={() => setMonstersOpen(true)}><Skull data-icon="inline-start" />Ajouter un monstre</Button>
+            <Button variant="outline" onClick={() => setMonstersOpen(true)}><Skull data-icon="inline-start" />
+              <span className="sm:hidden">Monstre</span><span className="max-sm:hidden">Ajouter un monstre</span></Button>
           )}
           {isGM && room.invite_code && (
             <InvitePopover room={room} onUpdate={act}
               onAdd={(username) => act(api.POST("/api/rooms/{room_id}/members", { ...path(id), body: { username } }),
                 "Aucun compte avec cet identifiant")} />
-          )}
-          {isGM ? (
-            <Button variant="ghost" onClick={() => setConfirm("delete")}><Trash2 data-icon="inline-start" />Supprimer</Button>
-          ) : (
-            <Button variant="ghost" onClick={() => setConfirm("leave")}><LogOut data-icon="inline-start" />Quitter</Button>
           )}
         </div>
       </div>
@@ -465,11 +496,14 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
       {/* La carte prend toute la largeur de la page (`main` est le conteneur), et celle du chat s'il est masqué. */}
       <div className={cn("grid grid-cols-[minmax(0,1fr)] gap-6", !wideMap && "lg:grid-cols-[minmax(0,1fr)_360px]",
         view === "carte" && "mx-[calc(50%-50cqw+1rem)]")}>
-        <Tabs value={view} onValueChange={(v) => setView(v as typeof view)} className="gap-3">
+        <Tabs value={view} onValueChange={(v) => openTab(v as typeof view)} className="gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <TabsList>
               <TabsTrigger value="plaquettes">En jeu</TabsTrigger>
               <TabsTrigger value="carte">Carte</TabsTrigger>
+              <TabsTrigger value="chat" className="lg:hidden">
+                Chat{unread && <span className="size-2 rounded-full bg-primary" role="status" aria-label="nouveau message" />}
+              </TabsTrigger>
             </TabsList>
             {/* Sur la ligne des onglets : la carte tient dans l'écran avec ses outils. */}
             {view === "carte" && isGM && !!maps?.length && mapId !== null && (
@@ -542,10 +576,11 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
         </Tabs>
 
         {/* Membres au-dessus du chat, collés en haut de l'écran sur grand écran. */}
-        <aside className={cn("flex flex-col gap-4 lg:sticky lg:top-20 lg:h-[calc(100svh-7rem)]", wideMap && "lg:hidden")}>
-          <MembersCard room={room} online={online} isGM={isGM} currentUser={user} onRemove={removeMember} />
+        <aside className={cn("flex flex-col gap-4 lg:sticky lg:top-20 lg:h-[calc(100svh-7rem)]", wideMap && "lg:hidden",
+          view !== "chat" && "max-lg:hidden")}>
+          <MembersCard room={room} online={online} isGM={isGM} currentUser={user} onRemove={setExcluding} />
           <ChatCard roomId={id} messages={messages} hasOlder={hasOlder} currentUser={user}
-            onOlder={loadOlder} onSent={addMessage} />
+            onOlder={loadOlder} onSent={addMessage} open={view === "chat"} />
         </aside>
       </div>
 
@@ -618,6 +653,24 @@ export default function RoomPage({ id, onBack, onGone }: Props) {
             <DialogClose asChild><Button variant="outline">Annuler</Button></DialogClose>
             <Button variant="destructive" onClick={() => (confirm === "delete" ? deleteRoom() : removeMember(user.id))}>
               {confirm === "delete" ? "Supprimer" : "Quitter"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={excluding !== null} onOpenChange={(open) => !open && setExcluding(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Exclure {excluding?.username} de la room ?</DialogTitle>
+            <DialogDescription>
+              Ses personnages sortent de la room avec leur état en jeu. Le code d'invitation actuel permet de
+              revenir : change-le dans « Inviter » pour l'empêcher.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild><Button variant="outline">Annuler</Button></DialogClose>
+            <Button variant="destructive" onClick={() => { if (excluding) removeMember(excluding.id); setExcluding(null); }}>
+              Exclure
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -735,7 +788,7 @@ function OnlineDot({ on }: { on: boolean }) {
 
 /** Membres, connectés en premier. */
 function MembersCard({ room, online, isGM, currentUser, onRemove }: {
-  room: Room; online: number[]; isGM: boolean; currentUser: UserPublic; onRemove: (userId: number) => void;
+  room: Room; online: number[]; isGM: boolean; currentUser: UserPublic; onRemove: (user: UserPublic) => void;
 }) {
   const people = [{ user: room.gm, gm: true }, ...room.members.map((m) => ({ user: m.user, gm: false }))]
     .sort((a, b) => Number(online.includes(b.user.id)) - Number(online.includes(a.user.id)));
@@ -750,15 +803,15 @@ function MembersCard({ room, online, isGM, currentUser, onRemove }: {
           {people.map(({ user, gm }) => {
             const on = online.includes(user.id);
             return (
-              <li key={user.id} className="group flex h-7 items-center gap-2 text-sm">
+              <li key={user.id} className="group flex min-h-7 items-center gap-2 text-sm">
                 <OnlineDot on={on} />
                 <span className={cn(!on && "text-muted-foreground", user.id === currentUser.id && "font-medium")}>
                   {user.username}
                 </span>
                 {gm && <Badge variant="secondary"><Crown />MJ</Badge>}
                 {isGM && !gm && (
-                  <Button variant="ghost" size="icon-sm" className="ml-auto opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                    aria-label={`Exclure ${user.username}`} title="Exclure" onClick={() => onRemove(user.id)}><UserX /></Button>
+                  <Button variant="ghost" size="icon-sm" className="ml-auto opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+                    aria-label={`Exclure ${user.username}`} title="Exclure" onClick={() => onRemove(user)}><UserX /></Button>
                 )}
               </li>
             );
@@ -839,9 +892,11 @@ function CharactersList({ room, isGM, currentUser, mine, onSheet, onSubmit, onAc
 }
 
 /** Chat de table (servira aussi de journal de la partie). */
-function ChatCard({ roomId, messages, hasOlder, currentUser, onOlder, onSent }: {
+function ChatCard({ roomId, messages, hasOlder, currentUser, onOlder, onSent, open }: {
   roomId: number; messages: ChatMessage[]; hasOlder: boolean; currentUser: UserPublic;
   onOlder: () => void; onSent: (m: ChatMessage) => void;
+  /** Petit écran : l'onglet du chat est ouvert (caché, il ne peut pas défiler). */
+  open: boolean;
 }) {
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
@@ -852,7 +907,7 @@ function ChatCard({ roomId, messages, hasOlder, currentUser, onOlder, onSent }: 
   useEffect(() => {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [lastId]);
+  }, [lastId, open]);
 
   const send = async (e: FormEvent) => {
     e.preventDefault();
@@ -865,7 +920,7 @@ function ChatCard({ roomId, messages, hasOlder, currentUser, onOlder, onSent }: 
   };
 
   return (
-    <Card size="sm" className="flex min-h-96 flex-1 flex-col lg:min-h-0">
+    <Card size="sm" className="flex h-[60svh] min-h-72 flex-col lg:h-auto lg:min-h-0 lg:flex-1">
       <CardHeader>
         <CardTitle className="font-heading text-base">Chat</CardTitle>
       </CardHeader>

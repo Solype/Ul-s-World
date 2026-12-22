@@ -60,7 +60,7 @@ export default function RolePicker({ rules, rank, selected, taken, canAdd, onCha
                   {value(key) != null && <span className="opacity-60">({value(key)})</span>}
                 </PopoverTrigger>
                 <button type="button" aria-label={`Retirer ${role?.label ?? key}`}
-                  className="rounded-full p-0.5 opacity-70 hover:bg-background/30 hover:opacity-100"
+                  className="rounded-full p-0.5 opacity-70 hover:bg-background/30 hover:opacity-100 pointer-coarse:-my-1.5 pointer-coarse:-mr-1.5 pointer-coarse:p-2.5"
                   onClick={() => onChange(selected.filter((k) => k !== key))}>
                   <X className="size-3.5" />
                 </button>

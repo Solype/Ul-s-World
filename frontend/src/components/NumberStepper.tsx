@@ -33,7 +33,7 @@ export default function NumberStepper({ value, onChange, min = 0, max, readOnly,
   const canAdd = max === undefined || value < max;
   const canRemove = value > min;
   return (
-    <InputGroup className={cn("w-26 shrink-0", className)} title={title}>
+    <InputGroup className={cn("w-26 shrink-0 pointer-coarse:min-w-28", className)} title={title}>
       <InputGroupAddon align="inline-start">
         <InputGroupButton size="icon-xs" aria-label="Retirer 1" aria-disabled={!canRemove} tabIndex={-1}
           className={cn(!canRemove && "pointer-events-none invisible")} onClick={() => canRemove && onChange(clamp(value - 1))}>

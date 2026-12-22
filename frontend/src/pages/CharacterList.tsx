@@ -127,10 +127,11 @@ export default function CharacterList({ kind, onKindChange, onOpen, onSheet }: P
           {characters.map((c) => {
             const roles = [...(c.roles?.primary ?? []), ...(c.roles?.secondary ?? [])];
             return (
-              <Card key={c.id} className="cursor-pointer transition-shadow hover:shadow-md hover:ring-1 hover:ring-primary/30"
-                onClick={() => onOpen(c.id)}>
+              <Card key={c.id} className="relative transition-shadow hover:shadow-md hover:ring-1 hover:ring-primary/30">
                 <CardHeader>
-                  <CardTitle className="font-heading text-base">{c.name}</CardTitle>
+                  <CardTitle className="font-heading text-base">
+                    <a href={`#/personnage/${c.id}`} className="outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset">{c.name}</a>
+                  </CardTitle>
                   <CardDescription className="flex flex-wrap items-center gap-1.5">
                     <span className="capitalize">{c.species ?? "espèce ?"}</span>
                     {c.age != null && <span>· {c.age} ans</span>}
@@ -140,7 +141,7 @@ export default function CharacterList({ kind, onKindChange, onOpen, onSheet }: P
                       <Badge variant="secondary"><UserRound />{c.owner.username}</Badge>
                     )}
                   </CardDescription>
-                  <CardAction onClick={(e) => e.stopPropagation()}>
+                  <CardAction className="relative z-10">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button variant="ghost" size="icon-sm" aria-label="Actions"><MoreHorizontal /></Button>
